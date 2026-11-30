@@ -1,0 +1,204 @@
+# GizmoData App Template
+
+`gizmodata-app-template` is a web app created with **GizmoData Cloud App Factory**: Next.js 16 (App Router),
+React 19 and Auth.js, signing people in with their GizmoData Cloud account and reading and writing data on a
+Hardcharger cluster. GizmoData Cloud builds nothing for you here: you own this repository and may change
+anything in it. What GizmoData Cloud owns is where the app runs (the pod, its network rules, its sign-in client
+and its database credentials).
+
+## How it deploys
+
+| Branch | Environment | URL |
+| --- | --- | --- |
+| `dev` | dev | `https://<app>-dev.<your organization's apps domain>` |
+| `main` | production | `https://<app>.<your organization's apps domain>` |
+
+The URLs are on the app's page in GizmoData Cloud (**Apps**).
+
+- **Push to `dev`** to deploy the dev environment. **Merge a pull request from `dev` into `main`** to deploy
+  production; that is a release (see [Versioning and releases](#versioning-and-releases)).
+- The **Deploy** workflow (`.github/workflows/deploy.yml`) runs the tests, builds the image on an Arm runner,
+  pushes it to GizmoData Cloud's registry, and asks GizmoData Cloud to roll it out. The run waits for the answer,
+  so a rollout that fails (the app doesn't start, `/healthz` doesn't answer) fails the run, with the reason.
+- **No credentials live in this repository.** Each call to GizmoData Cloud carries the workflow run's GitHub OIDC
+  token, which GizmoData Cloud accepts only from this repository, for the GitHub environment (`dev` or
+  `production`) matching the branch. The registry credential it hands back is good for that one image
+  repository for 15 minutes. Database credentials never go to GitHub at all.
+- The GitHub environments `dev` and `production` carry these variables, set by GizmoData Cloud when it created
+  the app. Don't change them:
+
+  | Variable | What it is |
+  | --- | --- |
+  | `GIZMODATA_API_URL` | GizmoData Cloud's API |
+  | `GIZMODATA_APP_ID` | this app's id |
+  | `GIZMODATA_APP_ENVIRONMENT` | `dev` or `production` |
+  | `IMAGE_REPOSITORY` | where the environment's images go |
+
+- The image must listen on `PORT` (3000) and answer `GET /healthz` with 200. It runs as an unprivileged user
+  (uid 10001) with a **read-only file system**: only `/tmp` is writable, and it is emptied when the pod restarts.
+  Keep no state in the pod (sessions are in signed cookies, data in Hardcharger), so any copy of the app can
+  answer any request.
+
+You can also redeploy, roll back, stop and start each environment from the app's page in GizmoData Cloud.
+
+## What the app gets at run time
+
+GizmoData Cloud mounts these files, read-only, in `/var/run/gizmodata-app/`. When it replaces one (for example
+**Reset database credentials** on the app's page), the new value appears in the same file without a restart.
+The app reads them again for every new database connection and every sign-in request
+([`lib/runtime-config.mjs`](lib/runtime-config.mjs)); never keep their values for the life of the process.
+
+| File | What it holds |
+| --- | --- |
+| `database.json` | `{"hostname", "port", "use_tls", "catalog", "schema", "username", "sample_schema"}`: the Hardcharger cluster, the app environment's own schema and its service user |
+| `database-password` | that user's password |
+| `oidc.json` | `{"issuer", "client_id", "client_secret", "redirect_uri"}`: the app environment's sign-in client |
+| `auth-secret` | Auth.js's secret (it encrypts the session cookie) |
+
+And these environment variables: `PORT`, `APP_NAME`, `APP_ENVIRONMENT` (`dev` or `production`), `APP_URL`
+(the public URL), `APP_COMMIT_SHA`, `APP_VERSION`, `APP_REPOSITORY_URL`, `NODE_ENV=production`.
+
+## Sign-in
+
+People sign in with **GizmoData Cloud** ([`auth.ts`](auth.ts)). Who may sign in is decided there: members of
+your organization with at least the reader role on the app's project environment; anyone else sees "You don't
+have access to this app" on GizmoData Cloud's sign-in page. The session holds the person's **email** (the key for
+users: key any user records of your own by email), name and role (`admin`, `writer` or `reader` on the project
+environment). Use the role to decide what a person may do in your app if you need to; the template only shows
+it. The session also keeps `sub`, the person's id in GizmoData Cloud, as a hint only: it changes if your
+organization moves to another GizmoData Cloud deployment, the email doesn't.
+
+The session lives in an encrypted `__Host-` cookie (Secure, no Domain), so no other site under the same domain
+can set or read it. Keep the session small: don't add large values (photos, lists) to it.
+
+## Data
+
+The app connects to its Hardcharger cluster (GizmoData's DuckDB 2.0 server) with the
+[`@gizmodata/hardcharger`](https://www.npmjs.com/package/@gizmodata/hardcharger) client
+([`lib/hardcharger.mjs`](lib/hardcharger.mjs)), as its own service user, one connection per unit of work.
+
+| | dev | production |
+| --- | --- | --- |
+| Schema (the app's own) | `<app>_dev` | `<app>` |
+| Service user | `<app>-dev@<apps domain>` | `<app>@<apps domain>` |
+| Roles | `<app>_writer_dev` (the user holds it), `<app>_reader_dev` | `<app>_writer`, `<app>_reader` |
+
+(hyphens in the app name become underscores in schema and role names.)
+
+- **The app owns its schema**: it may create, alter and drop tables, views and macros there and change their
+  rows. Sessions start in it, but the template names tables in full (`catalog.schema.table`), which is clearer.
+- **`tpch_gizmodata`**: the TPC-H sample (scale factor 0.01), shared by every app on the cluster, readable by
+  every app. The home page queries it.
+- **Anything else is a grant an administrator makes.** To read another schema, ask an administrator of the
+  Hardcharger cluster (in GizmoData Cloud, an admin of the cluster's scope) to run, for each environment that
+  needs it:
+
+  ```sql
+  GRANT SELECT ON SCHEMA <catalog>.<schema> TO <app>_writer_dev;   -- dev
+  GRANT SELECT ON SCHEMA <catalog>.<schema> TO <app>_writer;       -- production
+  ```
+
+  To let a person read the app's data, an administrator grants them `<app>_reader` (or `<app>_reader_dev`).
+  Never put a person's or another app's credentials into the app.
+
+### Query caching
+
+Read-only results go through [`lib/cache.mjs`](lib/cache.mjs), a small in-process cache per pod (fresh for a
+TTL, then served stale while one background query refreshes it; concurrent requests share one query; failures
+are never cached). Every data-backed page should cache its read-only queries this way; see
+[`AGENTS.md`](AGENTS.md) for the rules. Writes are never cached; after a write that changes cached data, call
+`invalidate()`.
+
+## Pages
+
+- `/`: sign-in, then two queries over `tpch_gizmodata` (top customers by revenue, revenue by nation) with their
+  SQL.
+- `/notes`: creates a `notes` table in the app's own schema if it isn't there, and adds and lists notes: proof
+  that the app can write to its schema.
+- **About** (in the header, signed in only): version, environment, commit, repository link.
+- `/healthz`: 200 for the platform's probes; never touches the database.
+
+## Run it locally
+
+Use Node 26 (or 24). You need a Hardcharger cluster to connect to: one in GizmoData Cloud, or a local
+`hardcharger-server`.
+
+1. Put the files GizmoData Cloud would mount into `.gizmodata-local/` (ignored by git; keep it out of commits):
+
+   `.gizmodata-local/database.json` (a GizmoData Cloud cluster: its host name is on the cluster's page):
+
+   ```json
+   {
+     "hostname": "<cluster host name>",
+     "port": 443,
+     "use_tls": true,
+     "catalog": "<catalog>",
+     "schema": "<app>_dev",
+     "username": "you@example.com",
+     "sample_schema": "tpch_gizmodata"
+   }
+   ```
+
+   `.gizmodata-local/database-password`: the password, or a GizmoData Cloud access token for the cluster with
+   `"username": "token"`. You then work as yourself, with your own grants: you may lack write access to the
+   app's schema (ask an administrator for the app's reader or writer role), and anything you can see the app
+   may not.
+
+   Sign-in needs an OpenID Connect client whose redirect URIs include
+   `http://127.0.0.1:3000/api/auth/callback/gizmodata`. GizmoData Cloud's client for the app accepts only the
+   deployed URLs, so locally use a client of your own identity provider (any issuer that serves
+   `/.well-known/openid-configuration` and puts `email` in the ID token): put its `issuer`, `client_id` and
+   `client_secret` in `.gizmodata-local/oidc.json`, and a secret in `.gizmodata-local/auth-secret`
+   (`openssl rand -base64 32 > .gizmodata-local/auth-secret`). Without them the app starts and says which file
+   is missing; to try a change with GizmoData Cloud sign-in, push it to `dev`.
+
+2. Start it:
+
+   ```bash
+   npm ci
+   GIZMODATA_APP_CONFIG_DIR=.gizmodata-local AUTH_URL=http://127.0.0.1:3000/api/auth npm run dev
+   ```
+
+   Open `http://127.0.0.1:3000`. Without a file the page names what is missing instead of failing.
+
+3. Run the checks CI runs before you push:
+
+   ```bash
+   npm test
+   npm run typecheck
+   npm run build
+   npm run release:check
+   ```
+
+To try the image as GizmoData Cloud runs it (read-only, uid 10001, only `/tmp` writable):
+
+```bash
+docker build -t my-app .
+docker run --rm --read-only --tmpfs /tmp --user 10001:10001 -p 127.0.0.1:3000:3000 \
+  -v "$PWD/.gizmodata-local:/var/run/gizmodata-app:ro" \
+  -e APP_URL=http://127.0.0.1:3000 -e APP_ENVIRONMENT=dev my-app
+```
+
+## Versioning and releases
+
+- **Semantic versioning**: the version lives in `package.json` (`package-lock.json` follows it). Releases are
+  plain `X.Y.Z`, tagged `vX.Y.Z`.
+- **[`CHANGELOG.md`](CHANGELOG.md)** follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): every
+  change adds an entry under `## [Unreleased]`.
+- **A merge to `main` is a release.** Before opening the pull request from `dev` to `main`, prepare the release
+  on `dev` and commit the result:
+
+  ```bash
+  npm run release:prepare -- minor   # or major, patch, or an explicit X.Y.Z
+  npm run release:check -- --release
+  ```
+
+  CI on a pull request into `main` fails unless the version is new and has a non-empty, dated CHANGELOG
+  section. After production rolls out, the Deploy workflow tags `vX.Y.Z` at the deployed commit and publishes
+  the GitHub Release with that section as its notes. Nobody pushes tags by hand; one version is one production
+  commit.
+
+## For coding agents
+
+[`AGENTS.md`](AGENTS.md) (Codex and others) and [`CLAUDE.md`](CLAUDE.md) (Claude Code) hold the rules for
+working in this repository.

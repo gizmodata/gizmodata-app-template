@@ -1,0 +1,98 @@
+# Working on this app (Codex, Claude Code and other coding agents)
+
+This repository is a web app created with GizmoData Cloud App Factory. Read README.md first, then auth.ts,
+lib/runtime-config.mjs, lib/hardcharger.mjs and .github/workflows/deploy.yml before changing sign-in, data
+access or deployment.
+
+## What the platform owns, and what you own
+
+- You may change anything in this repository. GizmoData Cloud owns where the app runs: the pod (uid 10001,
+  read-only root file system, only /tmp writable, no Kubernetes credentials), its network rules, its sign-in
+  client and its database credentials. There are no Kubernetes manifests here, and none are needed.
+- The image must listen on PORT (3000) and answer GET /healthz with 200 without touching the database or the
+  mounted files. Never write anywhere but /tmp at run time (Next.js's cache is linked there by the Dockerfile and
+  scripts/start.mjs; keep that wiring). Test a change that touches files or startup with:
+  `docker build -t app . && docker run --rm --read-only --tmpfs /tmp --user 10001:10001 -p 127.0.0.1:3000:3000 app`
+- Keep no state in the pod. Sessions are in signed cookies, data in Hardcharger.
+- Configuration comes from files GizmoData Cloud mounts in /var/run/gizmodata-app/ (database.json,
+  database-password, oidc.json, auth-secret) and from environment variables (APP_NAME, APP_ENVIRONMENT, APP_URL,
+  APP_COMMIT_SHA, APP_VERSION, APP_REPOSITORY_URL). Read the files through lib/runtime-config.mjs, again for
+  every new connection or sign-in: they change in place when credentials are reset. Never cache their values for
+  the life of the process, copy them into the build, log them, or put them in NEXT_PUBLIC_* variables.
+- Never add secrets, cloud credentials or registry credentials to the repository or its GitHub settings. The
+  Deploy workflow authenticates with the run's GitHub OIDC token only. Keep deploy.yml's
+  `environment:` binding and `id-token: write`; GizmoData Cloud checks both.
+
+## Sign-in
+
+- auth.ts has one Auth.js provider, id `gizmodata` (GizmoData Cloud). Keep it and the callback route
+  (app/api/auth/[...nextauth]/route.ts): GizmoData Cloud registered exactly
+  `<APP_URL>/api/auth/callback/gizmodata` as the redirect URI.
+- Key users by email; `sub` is a hint only (it changes if the organization moves). The session also carries
+  `role` (admin | writer | reader on the app's project environment). Authorization inside the app is your code:
+  session presence is the template's only rule. Check `auth()` on the server before any query.
+- Keep the session small (no photos, lists or tokens) and keep the `__Host-` cookie names (lib/auth-settings.mjs).
+
+## Data: Hardcharger (DuckDB 2.0)
+
+- Connect only through lib/hardcharger.mjs (`withConnection`, `queryRows`): one connection per unit of work,
+  always closed, never shared between concurrent requests. Don't build a connection pool that outlives a
+  password reset.
+- The app environment owns its schema (database.json "schema" in "catalog"): create, alter and drop its own
+  tables there. Name tables in full (`"catalog"."schema".table`, identifiers via quoteIdentifier). It can also
+  read `tpch_gizmodata` (the TPC-H sample, shared by every app on the cluster) and nothing else until an
+  administrator grants more (README "Data"). Never work around a permission error with other credentials; ask
+  for the grant.
+- Bind every value a user supplies with `?` parameters. Identifiers come only from configuration or code, quoted.
+- SQL is DuckDB's dialect, run by Hardcharger. Things that matter here:
+  - The app's catalog is usually a DuckLake catalog: no sequences, no PRIMARY KEY / UNIQUE / FOREIGN KEY
+    constraints, no indexes. Generate ids in SQL (`uuid()`) or in code; enforce uniqueness in your code.
+  - Prefer plain `TIMESTAMP` in UTC bound from the server (lib/notes-sql.mjs does). `TIMESTAMPTZ`, `AT TIME ZONE`
+    and `now()::TIMESTAMP` need the ICU extension, which a cluster may not load.
+  - `CREATE TABLE IF NOT EXISTS`, `INSERT ... BY NAME` (append by column name, never by position),
+    `GROUP BY ALL`, `QUALIFY`, `EXCLUDE`, `strftime`, and list/struct types all work.
+  - `COUNT(*)` and other BIGINT results arrive as JavaScript bigint: convert them (lib/sample-queries.mjs
+    normalizeRows) before they reach React. Cast money to DOUBLE only for display; use DECIMAL for arithmetic.
+  - DuckDB is an analytical engine: write in batches (one INSERT with many rows, or the client's
+    `conn.ingest`), not row by row in a loop. A transaction is `conn.transaction(async tx => ...)`.
+  - Keep result sets bounded (LIMIT, aggregation) and give long statements an AbortSignal
+    (`conn.query(sql, params, { signal: AbortSignal.timeout(ms) })`).
+  - Errors are HardchargerError with a stable `code` (sql_error, permission_denied, ...). Decide on `code`; never
+    show a raw error message to users (it can hold SQL or connection details).
+- Check a statement before relying on it: run it on the app's dev environment (or a local duckdb / Hardcharger)
+  and look at the result. Don't invent SQL functions or client options; the client's API is in
+  node_modules/@gizmodata/hardcharger/README.md.
+
+## Query caching (required for every app that reads data)
+
+Cache read-only query results with lib/cache.mjs, as app/page.tsx does: `cached({ key, ttlMs, staleMs, load })`.
+Authenticate before calling it; put everything that changes the answer in the key (filters, and the user or
+role when results differ by them), built from validated values only. Never cache writes or errors, and call
+`invalidate({ key })` or `invalidate({ prefix })` after a write that changes cached data. /healthz never reads
+through the cache.
+
+## Versioning and releases (required)
+
+- Semantic versioning: package.json "version" is the single source; keep package-lock.json in step. Major for a
+  breaking change, minor for a new capability, patch for a fix.
+- Keep CHANGELOG.md in Keep a Changelog format: every change adds an entry under "## [Unreleased]" (Added /
+  Changed / Fixed / Removed) in the same commit or pull request. Write entries for the app's users.
+- Work on branches off dev and open pull requests into dev; a push to dev deploys the dev environment.
+- A merge to main is a release. Prepare it on dev with `npm run release:prepare -- <major|minor|patch>`, commit,
+  then open the pull request from dev to main. Don't edit versions by hand or push tags: the Deploy workflow tags
+  vX.Y.Z and publishes the GitHub Release after production rolls out. Never move or delete a release tag; bump
+  the version instead. Development deployment does not imply permission to merge to main.
+
+## About dialog (required)
+
+Every app keeps the About dialog (app/components/about-dialog.tsx, opened from the header) for the life of the
+app. It shows (1) the semantic version from package.json, (2) the environment (APP_ENVIRONMENT), (3) the commit
+(APP_COMMIT_SHA, linked to GitHub), (4) a link to the app's GitHub repository (APP_REPOSITORY_URL), and (5)
+"Created with GizmoData Cloud App Factory", and (6) renders only for a signed-in user. It may be restyled or
+moved into another header or menu, never removed or hollowed out; if a request would drop one of these, say so
+and ask first. Read the values through lib/app-info.mjs; don't put them on /healthz or public pages.
+
+## Before you push
+
+Run `npm test`, `npm run typecheck`, `npm run build` and `npm run release:check`. CI runs the same and starts the
+image read-only. Report what you verified (commands and results) and anything you could not verify.

@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TEMPLATE_NAME, TEMPLATE_TITLE, appNameProblem, appTitleProblem, filesNamingTemplate, renameManifest, renameText } from '../scripts/apply-rename.mjs';
+
+const root = join(fileURLToPath(import.meta.url), '..', '..');
+const isTemplate = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name === TEMPLATE_NAME;
+
+test('the manifest lists files that exist', () => {
+  const files = renameManifest(root);
+  assert.ok(files.length > 0);
+  for (const file of files) assert.doesNotThrow(() => readFileSync(join(root, file)), file);
+  assert.equal(new Set(files).size, files.length, 'no duplicates');
+});
+
+test('every tracked file that names the template is in the manifest', () => {
+  const listed = new Set(renameManifest(root));
+  const unlisted = filesNamingTemplate(root).filter(file => !listed.has(file));
+  assert.deepEqual(unlisted, [], 'add these to .gizmodata/rename.json, or drop the template name from them');
+});
+
+test('in the template, every manifest file names the template (nothing is listed for nothing)', { skip: !isTemplate && 'renamed app' }, () => {
+  const naming = new Set(filesNamingTemplate(root));
+  assert.deepEqual(renameManifest(root).filter(file => !naming.has(file)), []);
+});
+
+test('renaming the manifest files leaves no template name and keeps them valid', () => {
+  const app = { name: 'fi-chargeback', title: 'FI Chargeback (Beta) & More' };
+  for (const file of renameManifest(root)) {
+    const text = renameText(readFileSync(join(root, file), 'utf8'), app);
+    assert.equal(text.includes(TEMPLATE_NAME), false, file);
+    assert.equal(text.includes(TEMPLATE_TITLE), false, file);
+    if (file.endsWith('.json')) assert.doesNotThrow(() => JSON.parse(text), file);
+  }
+  if (isTemplate) {
+    const pkg = JSON.parse(renameText(readFileSync(join(root, 'package.json'), 'utf8'), app));
+    assert.equal(pkg.name, 'fi-chargeback');
+    assert.equal(pkg.displayName, 'FI Chargeback (Beta) & More');
+  }
+});
+
+test('app names and display names follow the contract', () => {
+  for (const good of ['fi-chargeback', 'abc', 'a1-b2', `a${'b'.repeat(38)}c`]) assert.equal(appNameProblem(good), null, good);
+  for (const bad of ['ab', 'Fi', '1abc', 'abc-', 'my-app-dev', `a${'b'.repeat(39)}c`, 'a_b', '']) assert.notEqual(appNameProblem(bad), null, bad);
+  assert.equal(appTitleProblem('FI Chargeback (Beta) & More, v2.1+'), null);
+  for (const bad of ['', ' lead', 'quote"', 'a<b', 'back\\slash', 'x'.repeat(61)]) assert.notEqual(appTitleProblem(bad), null, bad);
+});

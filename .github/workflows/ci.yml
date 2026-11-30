@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Version files are consistent
+        run: node scripts/release.mjs check
+      # A merge to main deploys production and publishes vX.Y.Z, so a pull request into main must carry a new
+      # version and its CHANGELOG section.
+      - name: Pull request into main is a release
+        if: github.base_ref == 'main'
+        run: |
+          git fetch --quiet --depth=1 origin main
+          previous="$(git show FETCH_HEAD:package.json | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")"
+          node scripts/release.mjs check --release --previous "$previous"
+          version="$(node -p "require('./package.json').version")"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v${version}")" ]; then
+            echo "::error::v${version} is already released. Run: npm run release:prepare -- <major|minor|patch>"
+            exit 1
+          fi
+
+  # The image starts as GizmoData Cloud runs it: uid 10001, read-only root file system, only /tmp writable.
+  container:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: docker build --build-arg APP_COMMIT_SHA="$GITHUB_SHA" -t app:ci .
+      - name: Run it read-only and probe it
+        run: |
+          docker run -d --name app --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges -p 127.0.0.1:3000:3000 \
+            -e APP_URL=https://app.example.invalid -e APP_ENVIRONMENT=dev app:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/healthz; then break; fi
+            sleep 1
+          done
+          echo
+          curl -fsS http://127.0.0.1:3000/healthz | grep -q '"status":"ok"'
+          # Without the mounted files the home page explains what is missing instead of failing.
+          curl -fsS http://127.0.0.1:3000/ | grep -q 'is not configured yet'
+          docker logs app
+          if docker logs app 2>&1 | grep -E 'EROFS|read-only file system'; then
+            echo "::error::The app tried to write outside /tmp."
+            exit 1
+          fi
+
+  # The template must stay renameable: rename a scratch checkout the way GizmoData Cloud renames a new app,
+  # prove no template name is left, and build it.
+  rename:
+    # Only in the template; repositories created from it are already renamed.
+    if: github.event.repository.is_template
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: node scripts/apply-rename.mjs --name ci-rename-check --title "CI Rename Check"
+      - run: node scripts/apply-rename.mjs --check
+      - name: The app carries its own names
+        run: |
+          test "$(node -p "require('./package.json').name")" = "ci-rename-check"
+          test "$(node -p "require('./package.json').displayName")" = "CI Rename Check"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

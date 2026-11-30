@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+.env
+.env.*
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+.idea/
+*.pem
+# Local copies of the files GizmoData Cloud mounts (README "Run it locally").
+.gizmodata-local/
