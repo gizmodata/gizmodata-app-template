@@ -1,6 +1,6 @@
 import NextAuth, { type NextAuthConfig } from "next-auth";
 import { readAuthSecret, readOidcConfig } from "@/lib/runtime-config.mjs";
-import { authCookies, authUrl } from "@/lib/auth-settings.mjs";
+import { authCookies } from "@/lib/auth-settings.mjs";
 
 // Sign-in with GizmoData Cloud: one OpenID Connect client per app environment, registered by GizmoData Cloud and
 // mounted into the pod as /var/run/gizmodata-app/oidc.json (issuer, client_id, client_secret), with Auth.js's
@@ -11,10 +11,9 @@ import { authCookies, authUrl } from "@/lib/auth-settings.mjs";
 // role on the app's project environment. The ID token carries sub, email, name, org_id and role (admin |
 // writer | reader); this template keeps email (the key for users), name and role in the session. Key your own
 // user records by email: sub is the user's id in GizmoData Cloud and can change if the organization moves.
-
-// The public URL Auth.js builds its callback from: APP_URL (set by GizmoData Cloud) + /api/auth.
-const url = authUrl(process.env);
-if (url) process.env.AUTH_URL = url;
+//
+// The callback URL comes from AUTH_URL, which scripts/start.mjs sets from APP_URL (+ /api/auth) before Next.js
+// starts, so it is exactly the redirect URI GizmoData Cloud registered. Locally, set AUTH_URL yourself.
 
 declare module "next-auth" {
   interface Session {

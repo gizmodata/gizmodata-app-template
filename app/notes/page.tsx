@@ -7,7 +7,7 @@ import ConfigProblem from "../components/config-problem";
 // Notes: proves the app can write to its own schema. The table is created there the first time the page opens.
 // Writes are never cached; reads here aren't either, so a new note shows at once.
 
-type Note = { id: string; body: string; author_email: string; author_name: string | null; created_at: string };
+type Note = { id: string; body: string; author_email: string; author_name: string | null; created_utc: string };
 
 const MESSAGES: Record<string, string> = {
   empty: "Write a note first.",
@@ -90,7 +90,7 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
             {notes.map(note => (
               <li key={note.id}>
                 <p>{note.body}</p>
-                <p className="muted small">{note.author_name ?? note.author_email} · {note.created_at} UTC</p>
+                <p className="muted small">{note.author_name ?? note.author_email} · {note.created_utc} UTC</p>
               </li>
             ))}
           </ul>

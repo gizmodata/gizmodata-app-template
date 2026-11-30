@@ -145,7 +145,7 @@ Use Node 26 (or 24). You need a Hardcharger cluster to connect to: one in GizmoD
    may not.
 
    Sign-in needs an OpenID Connect client whose redirect URIs include
-   `http://127.0.0.1:3000/api/auth/callback/gizmodata`. GizmoData Cloud's client for the app accepts only the
+   `http://localhost:3000/api/auth/callback/gizmodata`. GizmoData Cloud's client for the app accepts only the
    deployed URLs, so locally use a client of your own identity provider (any issuer that serves
    `/.well-known/openid-configuration` and puts `email` in the ID token): put its `issuer`, `client_id` and
    `client_secret` in `.gizmodata-local/oidc.json`, and a secret in `.gizmodata-local/auth-secret`
@@ -156,10 +156,11 @@ Use Node 26 (or 24). You need a Hardcharger cluster to connect to: one in GizmoD
 
    ```bash
    npm ci
-   GIZMODATA_APP_CONFIG_DIR=.gizmodata-local AUTH_URL=http://127.0.0.1:3000/api/auth npm run dev
+   GIZMODATA_APP_CONFIG_DIR=.gizmodata-local AUTH_URL=http://localhost:3000/api/auth npm run dev
    ```
 
-   Open `http://127.0.0.1:3000`. Without a file the page names what is missing instead of failing.
+   Open `http://localhost:3000` (use `localhost`, not `127.0.0.1`: Next.js names a loopback address
+   `localhost` in the URLs it builds, so the callback is always `http://localhost:3000/...`). Without a file the page names what is missing instead of failing.
 
 3. Run the checks CI runs before you push:
 
@@ -176,7 +177,7 @@ To try the image as GizmoData Cloud runs it (read-only, uid 10001, only `/tmp` w
 docker build -t my-app .
 docker run --rm --read-only --tmpfs /tmp --user 10001:10001 -p 127.0.0.1:3000:3000 \
   -v "$PWD/.gizmodata-local:/var/run/gizmodata-app:ro" \
-  -e APP_URL=http://127.0.0.1:3000 -e APP_ENVIRONMENT=dev my-app
+  -e APP_URL=http://localhost:3000 -e APP_ENVIRONMENT=dev my-app
 ```
 
 ## Versioning and releases
