@@ -146,7 +146,8 @@ jobs:
         env:
           ENVIRONMENT: ${{ needs.setup.outputs.environment }}
           VERSION: ${{ needs.setup.outputs.version }}
-        run: echo "### Deployed ${ENVIRONMENT}: version ${VERSION} (${GITHUB_SHA:0:7})" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "### Deployed ${ENVIRONMENT}: version ${VERSION} (${GITHUB_SHA:0:7})" >> "$GITHUB_STEP_SUMMARY"
 
   # A production deploy is a release: tag vX.Y.Z at the deployed commit and publish a GitHub Release with that
   # version's CHANGELOG section as its notes. Redeploying a released commit publishes nothing new.

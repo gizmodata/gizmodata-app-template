@@ -53,7 +53,7 @@ jobs:
           docker run -d --name app --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
             --security-opt no-new-privileges -p 127.0.0.1:3000:3000 \
             -e APP_URL=https://app.example.invalid -e APP_ENVIRONMENT=dev app:ci
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:3000/healthz; then break; fi
             sleep 1
           done
