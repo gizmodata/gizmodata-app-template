@@ -58,9 +58,12 @@ jobs:
             sleep 1
           done
           echo
-          curl -fsS http://127.0.0.1:3000/healthz | grep -q '"status":"ok"'
+          # Capture, then match: never pipe into grep -q under pipefail (grep exits early, curl gets SIGPIPE).
+          health="$(curl -fsS http://127.0.0.1:3000/healthz)"
+          grep -qF '"status":"ok"' <<<"$health"
           # Without the mounted files the home page explains what is missing instead of failing.
-          curl -fsS http://127.0.0.1:3000/ | grep -q 'is not configured yet'
+          home="$(curl -fsS http://127.0.0.1:3000/)"
+          grep -qF 'is not configured yet' <<<"$home"
           docker logs app
           if docker logs app 2>&1 | grep -E 'EROFS|read-only file system'; then
             echo "::error::The app tried to write outside /tmp."
