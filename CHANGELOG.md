@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- After a production release, the Deploy workflow now really fast-forwards `dev` to the release commit. Its
+  checkout is shallow, so git refused the push before asking GitHub and the run warned that `dev` had diverged when
+  it hadn't.
+
 ### Added
 
 - Query figures on the home and Notes pages: each result shows its rows, total time, connect time and query time

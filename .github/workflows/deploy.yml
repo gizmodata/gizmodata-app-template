@@ -142,9 +142,13 @@ jobs:
             echo "Release commit ${sha:0:7} on main: v${version}." >> "$GITHUB_STEP_SUMMARY"
             # Bring dev along when it holds nothing main doesn't (it was just merged), so the next changes there
             # start from the release and its CHANGELOG. A plain push fast-forwards or is refused; it never
-            # rewrites dev. Like the push above, it starts no workflow run.
+            # rewrites dev. Like the push above, it starts no workflow run. The checkout is shallow, and git decides
+            # "fast-forward" from local history (else "fetch first" / "non-fast-forward" without asking the server),
+            # so fetch the whole history and dev first.
             if git ls-remote --exit-code origin refs/heads/dev > /dev/null; then
-              if git push --quiet origin "${sha}:refs/heads/dev"; then
+              deepen=""
+              if [ "$(git rev-parse --is-shallow-repository)" = true ]; then deepen="--unshallow"; fi
+              if git fetch --quiet $deepen origin refs/heads/dev && git push --quiet origin "${sha}:refs/heads/dev"; then
                 echo "dev fast-forwarded to the release commit." >> "$GITHUB_STEP_SUMMARY"
               else
                 echo "::warning::dev has commits main doesn't, so it wasn't moved to the release commit. Merge main into dev, and keep entries added on dev since the merge under [Unreleased] in CHANGELOG.md."
