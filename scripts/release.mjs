@@ -7,9 +7,14 @@
 //   node scripts/release.mjs prepare <X.Y.Z|major|minor|patch>
 //                                                        # bump + roll [Unreleased]
 //   node scripts/release.mjs notes <X.Y.Z>               # print that version's notes
+//   node scripts/release.mjs auto --sha <commit> --tags-file <file> [--dry-run]
+//                                                        # the version main deploys (below)
 //
-// A merge to main is a release: PR CI runs `check --release`, and the Deploy
-// workflow tags vX.Y.Z and publishes the GitHub Release after production rolls out.
+// A merge to main is a release. The Deploy workflow runs `auto` first: when main's version is already released
+// (its tag exists), it picks the next patch version and rolls CHANGELOG.md's [Unreleased] entries into a dated
+// section for it (or one line, "Deployed from commit <sha>", when [Unreleased] is empty), and the workflow commits
+// that as the release commit, deploys it, and tags vX.Y.Z after production rolls out. A version someone bumped by
+// hand (`prepare minor`, say) that isn't released yet is used as it is.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +129,75 @@ export function writeVersion(root, version) {
   writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
 }
 
+/**
+ * Released versions from `git ls-remote --tags origin 'refs/tags/v*'`: version -> commit. An annotated tag's
+ * peeled line (`^{}`) names its commit and wins over the tag object's own line.
+ * @param {string} text
+ * @returns {Map<string, string>}
+ */
+export function parseTags(text) {
+  const tags = new Map();
+  for (const line of text.split('\n')) {
+    const match = /^([0-9a-f]{40})\trefs\/tags\/v([^\s^]+)(\^\{\})?$/.exec(line.trim());
+    if (!match || !isReleaseVersion(match[2])) continue;
+    if (match[3] || !tags.has(match[2])) tags.set(match[2], match[1]);
+  }
+  return tags;
+}
+
+/**
+ * What production deploys for this commit, and the CHANGELOG.md it needs.
+ *
+ * - The version's tag is on this very commit: a redeploy; nothing changes.
+ * - The version is released (from another commit), or isn't above the highest release: the next patch version
+ *   after the higher of the two.
+ * - Otherwise (someone bumped it by hand and it isn't released yet): that version.
+ *
+ * The version gets a dated CHANGELOG section: [Unreleased]'s entries move into it (into the section already there,
+ * if someone prepared one), or, with nothing under [Unreleased], one line saying which commit was deployed.
+ * @param {{ packageVersion: string, changelog: string, tags: Map<string, string>, sha: string, date: string }} state
+ * @returns {{ version: string, changelog: string, redeploy: boolean, versionChanged: boolean, changelogChanged: boolean }}
+ */
+export function planRelease({ packageVersion, changelog, tags, sha, date }) {
+  if (!isReleaseVersion(packageVersion)) throw new Error(`package.json version "${packageVersion}" is not a plain X.Y.Z semantic version`);
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha}" is not a commit SHA`);
+  if (tags.get(packageVersion) === sha) {
+    return { version: packageVersion, changelog, redeploy: true, versionChanged: false, changelogChanged: false };
+  }
+  const highest = [...tags.keys()].sort(compareVersions).at(-1);
+  let version = packageVersion;
+  if (tags.has(packageVersion) || (highest && compareVersions(packageVersion, highest) <= 0)) {
+    const base = highest && compareVersions(highest, packageVersion) > 0 ? highest : packageVersion;
+    version = nextVersion(base, 'patch');
+  }
+
+  const unreleased = changelogSection(changelog, 'Unreleased');
+  if (unreleased === null) throw new Error('CHANGELOG.md has no "## [Unreleased]" section');
+  const lines = changelog.split('\n');
+  const headingAt = lines.findIndex(line => line.startsWith(`## [${version}]`));
+  let text;
+  if (headingAt === -1) {
+    const body = unreleased || `### Changed\n\n- Deployed from commit ${sha.slice(0, 7)}.`;
+    text = removeUnreleasedBody(changelog).replace(UNRELEASED_HEADING, match => `${match}\n## [${version}] - ${date}\n\n${body}\n`);
+  } else {
+    // A section prepared by hand: date it if it isn't, and move anything added under [Unreleased] since into it.
+    if (!/ - \d{4}-\d{2}-\d{2}$/.test(lines[headingAt])) lines[headingAt] = `## [${version}] - ${date}`;
+    if (unreleased) lines.splice(headingAt + 1, 0, '', unreleased);
+    text = removeUnreleasedBody(lines.join('\n'));
+  }
+  return { version, changelog: text, redeploy: false, versionChanged: version !== packageVersion, changelogChanged: text !== changelog };
+}
+
+// [Unreleased] with nothing under it, followed by one blank line.
+function removeUnreleasedBody(changelog) {
+  const lines = changelog.split('\n');
+  const start = lines.findIndex(line => line.startsWith('## [Unreleased]'));
+  const rest = lines.slice(start + 1);
+  const next = rest.findIndex(line => line.startsWith('## ['));
+  const after = next === -1 ? [] : rest.slice(next);
+  return [...lines.slice(0, start + 1), '', ...after].join('\n').replace(/\n*$/, '\n');
+}
+
 function readState(root) {
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   return {
@@ -136,7 +210,13 @@ function readState(root) {
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { release: { type: 'boolean' }, previous: { type: 'string' } },
+    options: {
+      release: { type: 'boolean' },
+      previous: { type: 'string' },
+      sha: { type: 'string' },
+      'tags-file': { type: 'string' },
+      'dry-run': { type: 'boolean' },
+    },
   });
   const [command, argument] = positionals;
   const root = join(fileURLToPath(import.meta.url), '..', '..');
@@ -173,7 +253,29 @@ function main() {
     }
     return;
   }
-  console.error('Usage: node scripts/release.mjs check [--release] [--previous X.Y.Z] | prepare <X.Y.Z|major|minor|patch> | notes <X.Y.Z>');
+  if (command === 'auto' && values.sha && values['tags-file']) {
+    // Prints key=value lines for $GITHUB_OUTPUT: version, redeploy, changed (files were rewritten).
+    try {
+      const plan = planRelease({
+        packageVersion: state.packageVersion,
+        changelog: state.changelog,
+        tags: parseTags(readFileSync(values['tags-file'], 'utf8')),
+        sha: values.sha,
+        date: new Date().toISOString().slice(0, 10),
+      });
+      const changed = plan.versionChanged || plan.changelogChanged;
+      if (changed && !values['dry-run']) {
+        if (plan.versionChanged) writeVersion(root, plan.version);
+        writeFileSync(join(root, 'CHANGELOG.md'), plan.changelog);
+      }
+      console.log(`version=${plan.version}\nredeploy=${plan.redeploy}\nchanged=${changed}`);
+    } catch (error) {
+      console.error(`release auto: ${error.message}`);
+      process.exit(1);
+    }
+    return;
+  }
+  console.error('Usage: node scripts/release.mjs check [--release] [--previous X.Y.Z] | prepare <X.Y.Z|major|minor|patch> | notes <X.Y.Z> | auto --sha <commit> --tags-file <file> [--dry-run]');
   process.exit(1);
 }
 

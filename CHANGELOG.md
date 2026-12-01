@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A merge to `main` deploys production without a version bump: when `main`'s version is already released, the
+  Deploy workflow commits the next patch version with its dated CHANGELOG section (the `[Unreleased]` entries, or
+  "Deployed from commit `<sha>`" when there are none) to `main`, deploys that commit and tags it. A minor or major
+  version you prepare yourself (`npm run release:prepare -- minor`) is used as it is. The release commit starts no
+  further run; `dev` is fast-forwarded to it when it holds nothing `main` doesn't. Pull requests into `main` are no
+  longer refused for an unchanged version; CI says which version the merge will release.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

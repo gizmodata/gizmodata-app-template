@@ -16,7 +16,7 @@ and its database credentials).
 The URLs are on the app's page in GizmoData Cloud (**Apps**).
 
 - **Push to `dev`** to deploy the dev environment. **Merge a pull request from `dev` into `main`** to deploy
-  production; that is a release (see [Versioning and releases](#versioning-and-releases)).
+  production; that is a release, numbered for you (see [Versioning and releases](#versioning-and-releases)).
 - The **Deploy** workflow (`.github/workflows/deploy.yml`) runs the tests and builds the image (linux/arm64) on
   an Arm runner. What happens next depends on the environment's deploy mode (the `GIZMODATA_DEPLOY_MODE`
   variable, set by GizmoData Cloud):
@@ -213,18 +213,30 @@ docker run --rm --read-only --tmpfs /tmp --user 10001:10001 -p 127.0.0.1:3000:30
   plain `X.Y.Z`, tagged `vX.Y.Z`.
 - **[`CHANGELOG.md`](CHANGELOG.md)** follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): every
   change adds an entry under `## [Unreleased]`.
-- **A merge to `main` is a release.** Before opening the pull request from `dev` to `main`, prepare the release
-  on `dev` and commit the result:
+- **A merge to `main` is a release, with no version bump needed.** The Deploy workflow picks the version
+  ([`scripts/release.mjs`](scripts/release.mjs) `auto`):
+  - `main`'s version is already released (its tag exists): the next **patch** version. The workflow commits
+    `Release vX.Y.Z [skip ci]` to `main` (as `github-actions[bot]`) with the new version and a dated CHANGELOG
+    section holding the `[Unreleased]` entries, or one line, "Deployed from commit `<sha>`", when there are
+    none, and deploys that commit. It also fast-forwards `dev` to it when `dev` has nothing `main` doesn't;
+    otherwise merge `main` into `dev` yourself, keeping entries added since under `[Unreleased]`.
+  - A version you bumped yourself and haven't released (for a **minor** or **major** release): that version, as
+    it is. Prepare it on `dev` and merge it:
 
-  ```bash
-  npm run release:prepare -- minor   # or major, patch, or an explicit X.Y.Z
-  npm run release:check -- --release
-  ```
+    ```bash
+    npm run release:prepare -- minor   # or major, or an explicit X.Y.Z
+    npm run release:check -- --release
+    ```
 
-  CI on a pull request into `main` fails unless the version is new and has a non-empty, dated CHANGELOG
-  section. After production rolls out, the Deploy workflow tags `vX.Y.Z` at the deployed commit and publishes
-  the GitHub Release with that section as its notes. Nobody pushes tags by hand; one version is one production
-  commit.
+  - The release commit is pushed with the run's own `GITHUB_TOKEN`, and GitHub starts no workflow for such a
+    push, so it never starts another deploy. A rerun of a released commit redeploys it unchanged. If `main` has
+    moved on while a run waited, that run stops and the newer commit's run releases everything.
+  - The workflow needs to push to `main`: a branch rule that blocks GitHub Actions makes the deploy fail with
+    that reason (then release by hand with `npm run release:prepare -- patch`).
+
+  CI on a pull request into `main` says which version the merge will release. After production rolls out, the
+  Deploy workflow tags `vX.Y.Z` at the deployed commit and publishes the GitHub Release with that section as its
+  notes. Nobody pushes tags by hand; one version is one production commit.
 
 ## For coding agents
 

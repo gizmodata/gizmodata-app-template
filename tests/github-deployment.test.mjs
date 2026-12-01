@@ -117,3 +117,15 @@ test('with GIZMODATA_DEPLOYER_LOGIN set, a rollout deployment by anyone else is 
   const impostor = fakeGithub([{ deployments: [deployment(8, 2, { creator: { login: 'mallory' } })], statuses: { 8: [{ state: 'success' }] } }]);
   await assert.rejects(waitForGithubDeployment({ env: { ...env, GIZMODATA_DEPLOYER_LOGIN: 'gizmodata-cloud[bot]' }, environment: 'production', fetch: impostor.fetch, ...clock(), log: quiet }), /has not reported one/);
 });
+
+test('pull mode waits for the rollout of the release commit when the run made one', async () => {
+  const release = 'fedcba9876543210fedcba9876543210fedcba98';
+  const github = fakeGithub([{ deployments: [], statuses: {} }]);
+  const { now, sleep } = clock();
+  await assert.rejects(
+    waitForGithubDeployment({ env: { ...env, DEPLOY_COMMIT_SHA: release }, environment: 'production', fetch: github.fetch, now, sleep, log: quiet, timeoutMs: 10 }),
+    DeployError,
+  );
+  assert.ok(github.requests.every(request => request.url.includes(`sha=${release}`) || !request.url.includes('sha=')));
+  assert.ok(github.requests.some(request => request.url.includes(`sha=${release}`)));
+});

@@ -157,3 +157,10 @@ test('a 401 fetches a new OIDC token and tries once more', async () => {
   const twice = fakeFetch([{ status: 401, body: {} }, { status: 401, body: { detail: 'wrong repository' } }]);
   await assert.rejects(pushCredential({ client: createClient({ env, fetch: twice.fetch, log: quiet }), env, log: quiet }), /HTTP 401 .*wrong repository/);
 });
+
+test('a run that made a release commit deploys that commit (DEPLOY_COMMIT_SHA), not the one that started it', () => {
+  const release = 'fedcba9876543210fedcba9876543210fedcba98';
+  assert.equal(deployBody({ image: `r.example.com/apps/x@${digest}`, env: { ...env, DEPLOY_COMMIT_SHA: release }, version: '0.1.1' }).commit_sha, release);
+  assert.equal(deployBody({ image: `r.example.com/apps/x@${digest}`, env: { ...env, DEPLOY_COMMIT_SHA: '' }, version: '0.1.0' }).commit_sha, env.GITHUB_SHA);
+  assert.throws(() => deployBody({ image: `r.example.com/apps/x@${digest}`, env: { ...env, DEPLOY_COMMIT_SHA: 'HEAD' }, version: '0.1.1' }), /commit SHA/);
+});

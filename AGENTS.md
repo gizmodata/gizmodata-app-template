@@ -81,10 +81,13 @@ through the cache.
 - Keep CHANGELOG.md in Keep a Changelog format: every change adds an entry under "## [Unreleased]" (Added /
   Changed / Fixed / Removed) in the same commit or pull request. Write entries for the app's users.
 - Work on branches off dev and open pull requests into dev; a push to dev deploys the dev environment.
-- A merge to main is a release. Prepare it on dev with `npm run release:prepare -- <major|minor|patch>`, commit,
-  then open the pull request from dev to main. Don't edit versions by hand or push tags: the Deploy workflow tags
-  vX.Y.Z and publishes the GitHub Release after production rolls out. Never move or delete a release tag; bump
-  the version instead. Development deployment does not imply permission to merge to main.
+- A merge to main is a release and needs no version bump: when main's version is already released, the Deploy
+  workflow commits the next patch version with its dated CHANGELOG section ([Unreleased]'s entries) to main
+  ("Release vX.Y.Z [skip ci]"), deploys it, and tags vX.Y.Z after production rolls out. For a minor or major
+  release, run `npm run release:prepare -- <minor|major>` on dev, commit, and merge; that version is used as it
+  is. Don't edit versions by hand or push tags. Never move or delete a release tag. After a release, dev has the
+  release commit (or merge main into dev when it had diverged; keep newer entries under [Unreleased]).
+  Development deployment does not imply permission to merge to main.
 
 ## About dialog (required)
 

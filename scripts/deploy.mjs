@@ -11,7 +11,7 @@
 //       (exit 0) or fails (exit 1, with GizmoData Cloud's message).
 //   node scripts/deploy.mjs wait-github-deployment --environment <dev|production>
 //       Pull mode (a private GizmoData Cloud deployment pulls the image itself): wait, up to 10 minutes, until
-//       the newest GitHub deployment of this commit (GITHUB_SHA) to that environment reports success (exit 0)
+//       the newest GitHub deployment of this commit (DEPLOY_COMMIT_SHA, else GITHUB_SHA) to that environment reports success (exit 0)
 //       or failure/error (exit 1). Uses GITHUB_TOKEN (deployments: read), GITHUB_API_URL, GITHUB_REPOSITORY, and
 //       GIZMODATA_DEPLOYER_LOGIN (optional: the login of GizmoData Cloud's GitHub App, e.g. "<slug>[bot]").
 //       Only GizmoData Cloud's deployments count (task "gizmodata-rollout"): GitHub creates its own deployment for
@@ -23,7 +23,9 @@
 // Environment: GIZMODATA_API_URL, GIZMODATA_APP_ID, GIZMODATA_APP_ENVIRONMENT (GitHub environment variables set
 // by GizmoData Cloud), IMAGE_REPOSITORY (optional, checked against the credential's), and GitHub's own
 // ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN (present when the job has `id-token: write`),
-// GITHUB_SHA, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_OUTPUT.
+// GITHUB_SHA, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_OUTPUT. DEPLOY_COMMIT_SHA, when set, is the
+// commit being deployed instead of GITHUB_SHA: a production run that bumped the version deploys its own release
+// commit, the child of the commit that started the run.
 import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -136,15 +138,25 @@ export async function pushCredential({ client, env, log = line => console.log(li
 }
 
 /**
+ * The commit this run deploys: DEPLOY_COMMIT_SHA (the run's own release commit) or else GITHUB_SHA.
+ * @param {Record<string, string | undefined>} env
+ * @returns {string | undefined}
+ */
+export function deployCommit(env) {
+  return env.DEPLOY_COMMIT_SHA || env.GITHUB_SHA;
+}
+
+/**
  * The deploy request's body.
  * @param {{ image: string, env: Record<string, string | undefined>, version: string }} options
  */
 export function deployBody({ image, env, version }) {
   if (!DIGEST_IMAGE.test(image)) throw new DeployError(`The image must be pinned by digest (<repository>@sha256:<64 hex>), not ${image}.`);
-  if (!/^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '')) throw new DeployError('GITHUB_SHA is not a commit SHA.');
+  const commit = deployCommit(env);
+  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new DeployError('GITHUB_SHA (or DEPLOY_COMMIT_SHA) is not a commit SHA.');
   return {
     image,
-    commit_sha: env.GITHUB_SHA,
+    commit_sha: commit,
     version,
     run_url: `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
   };
@@ -206,7 +218,8 @@ export async function waitForGithubDeployment({ env, environment, fetch: fetchIm
   if (!ENVIRONMENTS.has(environment)) throw new DeployError('--environment must be dev or production.');
   const missing = ['GITHUB_TOKEN', 'GITHUB_REPOSITORY', 'GITHUB_SHA'].filter(name => !env[name]);
   if (missing.length) throw new DeployError(`Missing ${missing.join(', ')}.`);
-  if (!/^[0-9a-f]{40}$/.test(env.GITHUB_SHA)) throw new DeployError('GITHUB_SHA is not a commit SHA.');
+  const commit = deployCommit(env);
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new DeployError('GITHUB_SHA (or DEPLOY_COMMIT_SHA) is not a commit SHA.');
   const api = (env.GITHUB_API_URL ?? 'https://api.github.com').replace(/\/+$/, '');
   const headers = { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
   async function get(path) {
@@ -218,7 +231,7 @@ export async function waitForGithubDeployment({ env, environment, fetch: fetchIm
     }
     return response.json();
   }
-  const query = `?sha=${env.GITHUB_SHA}&environment=${encodeURIComponent(environment)}&task=${ROLLOUT_TASK}&per_page=100`;
+  const query = `?sha=${commit}&environment=${encodeURIComponent(environment)}&task=${ROLLOUT_TASK}&per_page=100`;
   const deployer = env.GIZMODATA_DEPLOYER_LOGIN || null;
   // Checked here too, not only by the query: the filter is what keeps the job's own deployment out.
   const isRollout = d => d?.task === ROLLOUT_TASK && (!deployer || d?.creator?.login === deployer);
