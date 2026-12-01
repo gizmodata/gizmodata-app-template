@@ -57,7 +57,10 @@ The URLs are on the app's page in GizmoData Cloud (**Apps**).
   Keep no state in the pod (sessions are in signed cookies, data in Hardcharger), so any copy of the app can
   answer any request.
 
-You can also redeploy, roll back, stop and start each environment from the app's page in GizmoData Cloud.
+On the app's page in GizmoData Cloud you can **Stop** and **Start** each environment (Start runs the version
+deployed last), change its size and who may reach it, **Reset database credentials**, and see its last deploy and
+deploy history. Redeploy and roll back aren't available there yet: push a new commit to deploy again (or rerun the
+latest Deploy run on GitHub), and revert a commit to go back.
 
 ## What the app gets at run time
 
@@ -91,7 +94,7 @@ signs in again. While it lasts, the app asks GizmoData Cloud **every 10 minutes*
 access ([`lib/session-check.mjs`](lib/session-check.mjs)): someone removed from the organization, or no longer a
 reader on the project environment, is signed out of the app within 10 minutes, and a changed role reaches the
 session the same way. If GizmoData Cloud can't be reached, sessions carry on for up to 30 minutes and then end.
-**Reset credentials** on the app's environment in GizmoData Cloud signs everyone out at once (it replaces the
+**Reset database credentials** on the app's environment in GizmoData Cloud signs everyone out at once (it replaces the
 secret that encrypts sessions).
 
 The session lives in an encrypted `__Host-` cookie (Secure, no Domain), so no other site under the same domain
@@ -132,16 +135,26 @@ The app connects to its Hardcharger cluster (GizmoData's DuckDB 2.0 server) with
 
 Read-only results go through [`lib/cache.mjs`](lib/cache.mjs), a small in-process cache per pod (fresh for a
 TTL, then served stale while one background query refreshes it; concurrent requests share one query; failures
-are never cached). Every data-backed page should cache its read-only queries this way; see
+are never cached; `force: true` queries again at once, at most once per key every few seconds). Every
+data-backed page should cache its read-only queries this way; see
 [`AGENTS.md`](AGENTS.md) for the rules. Writes are never cached; after a write that changes cached data, call
 `invalidate()`.
 
 ## Pages
 
 - `/`: sign-in, then two queries over `tpch_gizmodata` (top customers by revenue, revenue by nation) with their
-  SQL.
+  SQL. Each result shows its figures, measured on the server around the database calls: rows, total time, connect
+  time and query time, and whether it was queried now or served from the pod's cache (with the original query's
+  times and its age). A line at the top counts the page's queries and its time. **Refresh** (per query) and
+  **Refresh all** run them again past the cache, at most once every 5 seconds per query in each pod; a refresh
+  pressed sooner, or while the query is already running, gets that result.
+- **A stopped cluster.** When the database doesn't answer because its Hardcharger cluster is stopped or starting
+  (auto-resume starts it on the app's sign-in, which takes from tens of seconds to a couple of minutes), the pages
+  say "The database is waking up (or stopped)" and retry on their own (after 5, 10, 15, 20, then 30 seconds, eight
+  times), with a **Refresh now** button. The hint to check the app's roles is shown only for a permission error
+  or a table the app can't see ([`lib/database-errors.mjs`](lib/database-errors.mjs)).
 - `/notes`: creates a `notes` table in the app's own schema if it isn't there, and adds and lists notes: proof
-  that the app can write to its schema.
+  that the app can write to its schema. Its read is never cached; it shows the same figures and a **Refresh**.
 - **About** (in the header, signed in only): version, environment, commit, repository link.
 - `/healthz`: 200 for the platform's probes; never touches the database.
 

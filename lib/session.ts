@@ -18,9 +18,4 @@ export async function currentSession(): Promise<SessionState> {
   }
 }
 
-/** A database error described without its message (which may hold SQL or connection details). */
-export function describeDatabaseError(error: unknown): string {
-  if (error instanceof ConfigError) return error.message;
-  const code = (error as { code?: unknown })?.code;
-  return typeof code === "string" ? `The database answered "${code}".` : "The database could not be reached.";
-}
+export { classifyDatabaseError, databaseFailure, describeDatabaseError } from "@/lib/database-errors.mjs";

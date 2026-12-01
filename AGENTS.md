@@ -74,6 +74,20 @@ role when results differ by them), built from validated values only. Never cache
 `invalidate({ key })` or `invalidate({ prefix })` after a write that changes cached data. /healthz never reads
 through the cache.
 
+A Refresh button passes `force: true` (from a validated `?refresh=` value, lib/query-stats.mjs refreshRequest):
+the cache then queries again, but at most once per key every `minForceIntervalMs` (5 s) per pod and never beside a
+query already running, so a visitor can't hammer the cluster. Read pages time their queries with
+lib/hardcharger.mjs `timedQueryRows` (or `withConnection`'s `{ connectMs }`) and show the figures as app/page.tsx
+does; a result from the cache shows its original times and age, never "queried now".
+
+## A stopped cluster
+
+Page reads connect with `{ resumeTimeout: READ_RESUME_TIMEOUT_S }` (0): a stopped cluster with auto-resume fails
+the read at once with `server_resuming` (its sign-in has started the cluster) instead of holding the page for
+minutes. Classify failures with lib/database-errors.mjs (`databaseFailure`): `waking` shows
+app/components/database-problem.tsx's WakingBanner, which retries with backoff; only `not-readable` (a permission
+error, or an object the app can't see) gets the "check the app's roles" hint.
+
 ## Versioning and releases (required)
 
 - Semantic versioning: package.json "version" is the single source; keep package-lock.json in step. Major for a
