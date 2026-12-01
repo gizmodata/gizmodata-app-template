@@ -9,6 +9,13 @@
 //   node scripts/deploy.mjs deploy --image <repository>@sha256:<digest>
 //       POST …/deploys, then poll GET …/deploys/{id} every 5 s for up to 10 minutes until the rollout succeeds
 //       (exit 0) or fails (exit 1, with GizmoData Cloud's message).
+//   node scripts/deploy.mjs wait-github-deployment --environment <dev|production>
+//       Pull mode (a private GizmoData Cloud deployment pulls the image itself): wait, up to 10 minutes, until
+//       the newest GitHub deployment of this commit (GITHUB_SHA) to that environment reports success (exit 0)
+//       or failure/error (exit 1). Uses GITHUB_TOKEN (deployments: read), GITHUB_API_URL, GITHUB_REPOSITORY.
+//
+// The first two are the push mode (GIZMODATA_DEPLOY_MODE unset or "push"), where GitHub's runners reach
+// GizmoData Cloud's API.
 //
 // Environment: GIZMODATA_API_URL, GIZMODATA_APP_ID, GIZMODATA_APP_ENVIRONMENT (GitHub environment variables set
 // by GizmoData Cloud), IMAGE_REPOSITORY (optional, checked against the credential's), and GitHub's own
@@ -177,6 +184,66 @@ export async function deployAndWait({ client, body, sleep = ms => new Promise(re
   }
 }
 
+const GITHUB_DONE = new Set(['success', 'inactive']);
+const GITHUB_FAILED = new Set(['failure', 'error']);
+
+/**
+ * Pull mode: wait for GizmoData Cloud's report of the rollout, a GitHub deployment of this commit to this
+ * environment. The newest such deployment counts (a rerun of the same commit adds a new one). Its newest status
+ * decides: success ends the wait; failure or error fails it; anything else (none yet, queued, pending,
+ * in_progress) keeps waiting. `inactive` counts as success: GitHub marks a deployment inactive only after it
+ * succeeded and a later one to the same environment replaced it.
+ * @param {{ env: Record<string, string | undefined>, environment: string, fetch?: typeof fetch, sleep?: (ms: number) => Promise<void>, now?: () => number, log?: (line: string) => void, intervalMs?: number, timeoutMs?: number }} options
+ * @returns {Promise<{ id: number, state: string, url?: string }>}
+ */
+export async function waitForGithubDeployment({ env, environment, fetch: fetchImpl = fetch, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, log = line => console.log(line), intervalMs = POLL_INTERVAL_MS, timeoutMs = POLL_TIMEOUT_MS }) {
+  if (!ENVIRONMENTS.has(environment)) throw new DeployError('--environment must be dev or production.');
+  const missing = ['GITHUB_TOKEN', 'GITHUB_REPOSITORY', 'GITHUB_SHA'].filter(name => !env[name]);
+  if (missing.length) throw new DeployError(`Missing ${missing.join(', ')}.`);
+  if (!/^[0-9a-f]{40}$/.test(env.GITHUB_SHA)) throw new DeployError('GITHUB_SHA is not a commit SHA.');
+  const api = (env.GITHUB_API_URL ?? 'https://api.github.com').replace(/\/+$/, '');
+  const headers = { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  async function get(path) {
+    const response = await fetchImpl(`${api}/repos/${env.GITHUB_REPOSITORY}${path}`, { headers });
+    if (!response.ok) {
+      const error = new DeployError(`GitHub answered HTTP ${response.status} to GET ${path}.`);
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  }
+  const query = `?sha=${env.GITHUB_SHA}&environment=${encodeURIComponent(environment)}&per_page=100`;
+  const deadline = now() + timeoutMs;
+  let last = null;
+  for (;;) {
+    try {
+      const deployments = await get(`/deployments${query}`);
+      // The API lists newest first; sort anyway, by creation time then id.
+      const newest = [...deployments].sort((a, b) => (Date.parse(b.created_at) - Date.parse(a.created_at)) || (b.id - a.id))[0];
+      if (newest) {
+        const statuses = await get(`/deployments/${newest.id}/statuses?per_page=1`);
+        const state = statuses[0]?.state ?? 'pending';
+        const seen = `${newest.id}:${state}`;
+        if (seen !== last) log(`GitHub deployment ${newest.id} (${environment}): ${state}${statuses[0]?.description ? ` (${statuses[0].description})` : ''}`);
+        last = seen;
+        if (GITHUB_DONE.has(state)) return { id: newest.id, state, url: statuses[0]?.environment_url || undefined };
+        if (GITHUB_FAILED.has(state)) throw new DeployError(`The rollout of this commit to ${environment} failed: ${statuses[0]?.description || state}. See the repository's Environments / Deployments, and the app's page in GizmoData Cloud.`);
+      } else if (last === null) {
+        log(`Waiting for GizmoData Cloud to pick up this commit for ${environment}…`);
+        last = 'none';
+      }
+    } catch (error) {
+      // GitHub's own hiccups (5xx, network) are retried until the deadline; a refusal (4xx) is final.
+      if (error instanceof DeployError && (!error.status || error.status < 500)) throw error;
+      log(`Could not read GitHub deployments (${error.message}); trying again.`);
+    }
+    if (now() >= deadline) {
+      throw new DeployError(`No finished rollout of this commit to ${environment} within ${Math.round(timeoutMs / 60000)} minutes${last && last !== 'none' ? ` (last: ${last.split(':')[1]})` : ' (GizmoData Cloud has not reported one)'}. It may still finish; see the app's page in GizmoData Cloud.`);
+    }
+    await sleep(intervalMs);
+  }
+}
+
 function dockerLogin({ registry, username, password }) {
   return new Promise((resolve, reject) => {
     const child = spawn('docker', ['login', '--username', username, '--password-stdin', registry], { stdio: ['pipe', 'inherit', 'inherit'] });
@@ -187,9 +254,13 @@ function dockerLogin({ registry, username, password }) {
 }
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { image: { type: 'string' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { image: { type: 'string' }, environment: { type: 'string' } } });
   const [command] = positionals;
   const env = process.env;
+  if (command === 'wait-github-deployment') {
+    await waitForGithubDeployment({ env, environment: values.environment ?? '' });
+    return;
+  }
   const client = createClient({ env });
   if (command === 'login') {
     const credential = await pushCredential({ client, env });
@@ -204,7 +275,7 @@ async function main() {
     await deployAndWait({ client, body: deployBody({ image: values.image, env, version }) });
     return;
   }
-  throw new DeployError('Usage: node scripts/deploy.mjs login | deploy --image <repository>@sha256:<digest>');
+  throw new DeployError('Usage: node scripts/deploy.mjs login | deploy --image <repository>@sha256:<digest> | wait-github-deployment --environment <dev|production>');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

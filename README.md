@@ -17,22 +17,33 @@ The URLs are on the app's page in GizmoData Cloud (**Apps**).
 
 - **Push to `dev`** to deploy the dev environment. **Merge a pull request from `dev` into `main`** to deploy
   production; that is a release (see [Versioning and releases](#versioning-and-releases)).
-- The **Deploy** workflow (`.github/workflows/deploy.yml`) runs the tests, builds the image on an Arm runner,
-  pushes it to GizmoData Cloud's registry, and asks GizmoData Cloud to roll it out. The run waits for the answer,
-  so a rollout that fails (the app doesn't start, `/healthz` doesn't answer) fails the run, with the reason.
-- **No credentials live in this repository.** Each call to GizmoData Cloud carries the workflow run's GitHub OIDC
-  token, which GizmoData Cloud accepts only from this repository, for the GitHub environment (`dev` or
-  `production`) matching the branch. The registry credential it hands back is good for that one image
-  repository for 15 minutes. Database credentials never go to GitHub at all.
+- The **Deploy** workflow (`.github/workflows/deploy.yml`) runs the tests and builds the image (linux/arm64) on
+  an Arm runner. What happens next depends on the environment's deploy mode (the `GIZMODATA_DEPLOY_MODE`
+  variable, set by GizmoData Cloud):
+
+  | Mode | Used when | What the run does |
+  | --- | --- | --- |
+  | **push** (or unset) | GitHub's runners can reach GizmoData Cloud's API | Pushes the image to GizmoData Cloud's registry and asks GizmoData Cloud to roll it out, then waits for the answer: a rollout that fails (the app doesn't start, `/healthz` doesn't answer) fails the run, with the reason. |
+  | **pull** | GizmoData Cloud runs in a private network GitHub can't reach | Pushes the image, tagged with the commit SHA, to the environment's registry and ends. GizmoData Cloud picks it up within a minute, rolls it out, and reports the result as a **GitHub deployment on the commit** (the repository's **Environments** / **Deployments**). |
+
+  A production release (the `release` job) is tagged and published only after the rollout succeeded, in both
+  modes: in pull mode the job waits up to 10 minutes for that GitHub deployment to report success.
+- **No credentials live in this repository.** Every run authenticates with its own GitHub OIDC token, accepted
+  only from this repository, for the GitHub environment (`dev` or `production`) matching the branch: by
+  GizmoData Cloud in push mode (the registry credential it hands back is good for that one image repository for
+  15 minutes), by the environment's AWS role in pull mode (it may push only to that environment's image
+  repository). Database credentials never go to GitHub at all.
 - The GitHub environments `dev` and `production` carry these variables, set by GizmoData Cloud when it created
   the app. Don't change them:
 
   | Variable | What it is |
   | --- | --- |
-  | `GIZMODATA_API_URL` | GizmoData Cloud's API |
+  | `GIZMODATA_DEPLOY_MODE` | `push` (or unset) or `pull` |
+  | `GIZMODATA_API_URL` | GizmoData Cloud's API (push mode) |
   | `GIZMODATA_APP_ID` | this app's id |
   | `GIZMODATA_APP_ENVIRONMENT` | `dev` or `production` |
   | `IMAGE_REPOSITORY` | where the environment's images go |
+  | `AWS_ROLE_ARN`, `AWS_REGION` | the role that may push to `IMAGE_REPOSITORY`, and its region (pull mode) |
 
 - The image must listen on `PORT` (3000) and answer `GET /healthz` with 200. It runs as an unprivileged user
   (uid 10001) with a **read-only file system**: only `/tmp` is writable, and it is emptied when the pod restarts.

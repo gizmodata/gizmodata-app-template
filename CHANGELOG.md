@@ -25,8 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /healthz` for the platform's probes, without touching the database.
 - A small multi-stage image (Node 26, Alpine) that runs as uid 10001 on a read-only file system, writing only
   to `/tmp`; it builds for linux/arm64 and linux/amd64.
-- Deploy workflow: a push to `dev` deploys dev, a merge to `main` deploys production and publishes the release.
-  It pushes the image with a short-lived credential from GizmoData Cloud and deploys with the run's GitHub OIDC
-  token; the repository holds no credentials.
+- Deploy workflow: a push to `dev` deploys dev, a merge to `main` deploys production and publishes the release
+  once the rollout succeeded. Two modes, chosen by GizmoData Cloud per environment (`GIZMODATA_DEPLOY_MODE`):
+  **push** pushes the image with a short-lived credential from GizmoData Cloud and deploys with the run's GitHub
+  OIDC token, waiting for the result; **pull** (for a GizmoData Cloud deployment GitHub can't reach) pushes the
+  image with the environment's AWS role, and GizmoData Cloud reports the rollout as a GitHub deployment on the
+  commit. The repository holds no credentials.
 - CI for pull requests: tests, type check, build, the image started read-only, and release checks.
 - README, AGENTS.md and CLAUDE.md for people and coding agents.

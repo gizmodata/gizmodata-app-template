@@ -74,6 +74,9 @@ jobs:
     # which GizmoData Cloud checks against the app environment in the URL.
     environment:
       name: ${{ needs.setup.outputs.environment }}
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    # id-token: write for both modes: push mode's calls to GizmoData Cloud, pull mode's AWS role.
     permissions:
       contents: read
       id-token: write
@@ -94,22 +97,82 @@ jobs:
       - run: npm test
       - run: npm run typecheck
 
-      - name: Check the environment matches the branch
+      # How this environment deploys, set by GizmoData Cloud on the GitHub environment:
+      # - push (or unset): this run pushes to GizmoData Cloud's registry with a short-lived credential and asks
+      #   its API to roll the image out, then waits for the answer.
+      # - pull: GizmoData Cloud runs where GitHub's runners can't reach it. This run pushes the image to the
+      #   environment's registry with an AWS role that trusts only this repository and environment;
+      #   GizmoData Cloud picks the image up and reports the rollout as a GitHub deployment on this commit.
+      - name: Choose the deploy mode
+        id: mode
         env:
+          MODE: ${{ vars.GIZMODATA_DEPLOY_MODE }}
           EXPECTED: ${{ needs.setup.outputs.environment }}
         run: |
-          if [ "$GIZMODATA_APP_ENVIRONMENT" != "$EXPECTED" ]; then
-            echo "::error::The GitHub environment's GIZMODATA_APP_ENVIRONMENT is '${GIZMODATA_APP_ENVIRONMENT}', expected '${EXPECTED}'. GizmoData Cloud sets it when it creates the app."
-            exit 1
+          case "${MODE:-push}" in
+            push|pull) echo "mode=${MODE:-push}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::GIZMODATA_DEPLOY_MODE is '${MODE}'; it must be push or pull (set by GizmoData Cloud)."; exit 1 ;;
+          esac
+          if [ "${MODE:-push}" = push ] || [ -n "$GIZMODATA_APP_ENVIRONMENT" ]; then
+            if [ "$GIZMODATA_APP_ENVIRONMENT" != "$EXPECTED" ]; then
+              echo "::error::The GitHub environment's GIZMODATA_APP_ENVIRONMENT is '${GIZMODATA_APP_ENVIRONMENT}', expected '${EXPECTED}'. GizmoData Cloud sets it when it creates the app."
+              exit 1
+            fi
           fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # A push credential for this app environment's image repository only, valid for 15 minutes.
+      # Push mode: a push credential for this app environment's image repository only, valid for 15 minutes.
       - name: Log in to GizmoData Cloud's registry
         id: login
+        if: steps.mode.outputs.mode == 'push'
         run: node scripts/deploy.mjs login
+
+      # Pull mode: the environment's AWS role (it trusts only this repository and GitHub environment).
+      - name: Check the pull-mode settings
+        if: steps.mode.outputs.mode == 'pull'
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          missing=""
+          [ -n "$AWS_ROLE_ARN" ] || missing="$missing AWS_ROLE_ARN"
+          [ -n "$AWS_REGION" ] || missing="$missing AWS_REGION"
+          [ -n "$IMAGE_REPOSITORY" ] || missing="$missing IMAGE_REPOSITORY"
+          if [ -n "$missing" ]; then
+            echo "::error::Pull mode needs the GitHub environment variable(s)${missing}. GizmoData Cloud sets them when it creates the app."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.mode.outputs.mode == 'pull'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        if: steps.mode.outputs.mode == 'pull'
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Choose the image repository
+        id: repository
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          PUSH_REPOSITORY: ${{ steps.login.outputs.repository }}
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          if [ "$MODE" = push ]; then
+            echo "repository=${PUSH_REPOSITORY}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          repository="${IMAGE_REPOSITORY%/}"
+          case "$repository" in
+            "${ECR_REGISTRY}"/*) echo "repository=${repository}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::IMAGE_REPOSITORY (${repository}) is not in the registry this role logged in to (${ECR_REGISTRY})."; exit 1 ;;
+          esac
 
       - name: Build and push the image
         id: build
@@ -126,37 +189,47 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.setup.outputs.version }}
-          tags: ${{ steps.login.outputs.repository }}:${{ github.sha }}
+          tags: ${{ steps.repository.outputs.repository }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Log out of the registry
-        if: always()
+        if: always() && steps.mode.outputs.mode == 'push'
         run: docker logout "${REPOSITORY%%/*}" || true
         env:
           REPOSITORY: ${{ steps.login.outputs.repository }}
 
-      # GizmoData Cloud rolls the image out and answers when the new pods are ready (or why not).
+      # Push mode: GizmoData Cloud rolls the image out and answers when the new pods are ready (or why not).
       - name: Deploy
+        if: steps.mode.outputs.mode == 'push'
         env:
           IMAGE: ${{ steps.login.outputs.repository }}@${{ steps.build.outputs.digest }}
         run: node scripts/deploy.mjs deploy --image "$IMAGE"
 
       - name: Summary
         env:
+          MODE: ${{ steps.mode.outputs.mode }}
           ENVIRONMENT: ${{ needs.setup.outputs.environment }}
           VERSION: ${{ needs.setup.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          echo "### Deployed ${ENVIRONMENT}: version ${VERSION} (${GITHUB_SHA:0:7})" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MODE" = pull ]; then
+            echo "Pushed ${DIGEST}. GizmoData Cloud picks it up within a minute and reports the rollout as a GitHub deployment on this commit (see the repository's Environments / Deployments)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Deployed ${ENVIRONMENT}: version ${VERSION} (${GITHUB_SHA:0:7})" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # A production deploy is a release: tag vX.Y.Z at the deployed commit and publish a GitHub Release with that
-  # version's CHANGELOG section as its notes. Redeploying a released commit publishes nothing new.
+  # version's CHANGELOG section as its notes, only once the rollout succeeded. Redeploying a released commit
+  # publishes nothing new.
   release:
     needs: [setup, build-deploy]
     if: needs.setup.outputs.environment == 'production'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     permissions:
       contents: write
+      deployments: read
     env:
       VERSION: ${{ needs.setup.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -166,6 +239,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+
+      # Push mode already waited for the rollout in build-deploy. Pull mode waits here for GizmoData Cloud's
+      # GitHub deployment on this commit to succeed (up to 10 minutes), so nothing is tagged before it runs.
+      - name: Wait for the rollout (pull mode)
+        if: needs.build-deploy.outputs.mode == 'pull'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/deploy.mjs wait-github-deployment --environment production
 
       - id: existing
         name: Check for an existing release
