@@ -38,9 +38,15 @@ access or deployment.
 
 ## Data: Hardcharger (DuckDB 2.0)
 
-- Connect only through lib/hardcharger.mjs (`withConnection`, `queryRows`): one connection per unit of work,
-  always closed, never shared between concurrent requests. Don't build a connection pool that outlives a
-  password reset.
+- Connect only through lib/hardcharger.mjs (`withConnection`, `queryRows`, `timedQueryRows`): one connection per
+  unit of work, never shared between concurrent requests, taken from the pod's small pool (lib/connection-pool.mjs:
+  up to 4 kept open, each closed after 60 s unused). Keep the pool's rules: no traffic of any kind on an idle
+  connection (no pings or keep-alive queries: an app must let its cluster idle-stop), reuse only under the exact
+  settings and password it was opened with (read from the files for every unit of work, so a password reset closes
+  the old ones), a connection whose work failed is closed, and a dead pooled one is retried once on a new
+  connection only for errors where the server ran nothing (pass `{ idempotent: true }` for reads, which may also
+  retry a lost answer). Leave a connection as you found it: no `USE`, `SET` or open transaction at the end of the
+  work (use `conn.transaction(...)`).
 - The app environment owns its schema (database.json "schema" in "catalog"): create, alter and drop its own
   tables there. Name tables in full (`"catalog"."schema".table`, identifiers via quoteIdentifier). It can also
   read `tpch_gizmodata` (the TPC-H sample, shared by every app on the cluster) and nothing else until an
@@ -77,12 +83,12 @@ through the cache.
 A Refresh button passes `force: true` (from a validated `?refresh=` value, lib/query-stats.mjs refreshRequest):
 the cache then queries again, but at most once per key every `minForceIntervalMs` (5 s) per pod and never beside a
 query already running, so a visitor can't hammer the cluster. Read pages time their queries with
-lib/hardcharger.mjs `timedQueryRows` (or `withConnection`'s `{ connectMs }`) and show the figures as app/page.tsx
+lib/hardcharger.mjs `timedQueryRows` (or `withConnection`'s `{ connectMs, pooled }`) and show the figures as app/page.tsx
 does; a result from the cache shows its original times and age, never "queried now".
 
 ## A stopped cluster
 
-Page reads connect with `{ resumeTimeout: READ_RESUME_TIMEOUT_S }` (0): a stopped cluster with auto-resume fails
+The app's connections use `resumeTimeout: READ_RESUME_TIMEOUT_S` (0): a stopped cluster with auto-resume fails
 the read at once with `server_resuming` (its sign-in has started the cluster) instead of holding the page for
 minutes. Classify failures with lib/database-errors.mjs (`databaseFailure`): `waking` shows
 app/components/database-problem.tsx's WakingBanner, which retries with backoff; only `not-readable` (a permission

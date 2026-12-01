@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { describePage, describeResult, formatAge, formatDuration, MAX_WAKE_RETRIES, refreshRequest, wakeRetryDelaySeconds } from '../lib/query-stats.mjs';
+import { describePage, describeResult, formatAge, formatConnect, formatDuration, MAX_WAKE_RETRIES, refreshRequest, wakeRetryDelaySeconds } from '../lib/query-stats.mjs';
 
 const ids = ['top-customers', 'revenue-by-nation'];
 
@@ -53,4 +53,13 @@ test('wake-up retries back off and stop', () => {
   assert.equal(wakeRetryDelaySeconds(MAX_WAKE_RETRIES + 1), null);
   assert.equal(wakeRetryDelaySeconds(0), null);
   assert.equal(wakeRetryDelaySeconds(1.5), null);
+});
+
+test('a reused pooled connection reads as connect 0 ms (pooled)', () => {
+  assert.equal(formatConnect({ connectMs: 0, pooled: true }), '0 ms (pooled)');
+  assert.equal(formatConnect({ connectMs: 55.2 }), '55 ms');
+  assert.equal(
+    describeResult({ timing: { connectMs: 0, pooled: true, queryMs: 9.6, totalMs: 9.6, rows: 10, queriedAt: 5 }, fromCache: false, now: 6 }),
+    '10 rows in 9.6 ms (connect 0 ms (pooled), query 9.6 ms). Queried now.',
+  );
 });

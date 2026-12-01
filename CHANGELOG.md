@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cache, with the original query's times and its age. A line at the top counts the page's queries and its time.
 - **Refresh** for each query and **Refresh all**: they run the queries again past the cache, at most once every
   5 seconds per query in each pod, sharing any query already running. They work without JavaScript too.
+- A connection pool in each pod: up to 4 Hardcharger connections stay open between requests, so most queries skip
+  the sign-in (about 50 ms locally; the figures say "connect 0 ms (pooled)"). An idle connection sends nothing and
+  is closed after 60 seconds, so the pool never keeps a cluster from idle-stopping. Connections are reused only
+  with the password they were opened with, a dead one is replaced once, and all are closed when the pod stops.
 - A stopped or starting database is shown as such: "The database is waking up (or stopped)", with automatic
   retries (5 s up to 30 s apart, eight times) and **Refresh now**, instead of a permission hint. Page reads no
   longer wait up to 10 minutes for a stopped cluster to start; they fail at once and retry.

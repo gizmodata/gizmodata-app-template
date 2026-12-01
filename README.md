@@ -106,6 +106,13 @@ reaches the page. Keep the session small: don't add large values (photos, lists)
 The app connects to its Hardcharger cluster (GizmoData's DuckDB 2.0 server) with the
 [`@gizmodata/hardcharger`](https://www.npmjs.com/package/@gizmodata/hardcharger) client
 ([`lib/hardcharger.mjs`](lib/hardcharger.mjs)), as its own service user, one connection per unit of work.
+Connections come from a small pool in each pod ([`lib/connection-pool.mjs`](lib/connection-pool.mjs)): up to 4 stay
+open between requests, so most queries skip the sign-in (the figures then say "connect 0 ms (pooled)"). An idle
+connection sends nothing at all and is closed after 60 seconds unused, and GizmoData Cloud's idle stop counts
+statements, not open connections, so the pool never keeps a cluster running. A connection is reused only with the
+password it was opened with (after **Reset database credentials** the next request opens a new one), one that
+fails is closed, a dead one (the cluster restarted or stopped) is replaced once, and the pod closes them all when it
+stops.
 
 | | dev | production |
 | --- | --- | --- |

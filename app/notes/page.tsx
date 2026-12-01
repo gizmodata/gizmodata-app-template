@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
-import { READ_RESUME_TIMEOUT_S, withConnection, rowsOf } from "@/lib/hardcharger.mjs";
+import { withConnection, rowsOf } from "@/lib/hardcharger.mjs";
 import { NOTE_MAX_LENGTH, notesSql, parseNote, utcTimestamp } from "@/lib/notes-sql.mjs";
-import { describePage, formatDuration } from "@/lib/query-stats.mjs";
+import { describePage, formatConnect, formatDuration } from "@/lib/query-stats.mjs";
 import { currentSession, databaseFailure, describeDatabaseError } from "@/lib/session";
 import ConfigProblem from "../components/config-problem";
 import DatabaseProblem, { WakingBanner } from "../components/database-problem";
@@ -42,7 +42,7 @@ async function addNote(formData: FormData) {
   redirect("/notes");
 }
 
-type Timing = { connectMs: number; createMs: number; queryMs: number; totalMs: number };
+type Timing = { connectMs: number; pooled: boolean; createMs: number; queryMs: number; totalMs: number };
 
 export default async function NotesPage({ searchParams }: { searchParams: Promise<{ error?: string; refresh?: string | string[] }> }) {
   const { session, configError } = await currentSession();
@@ -58,7 +58,7 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
   let loadError: ReturnType<typeof databaseFailure> | null = null;
   const started = performance.now();
   try {
-    ({ notes, table, timing } = await withConnection<{ notes: Note[]; table: string; timing: Timing }>(async (conn, database, { connectMs }) => {
+    ({ notes, table, timing } = await withConnection<{ notes: Note[]; table: string; timing: Timing }>(async (conn, database, { connectMs, pooled }) => {
       const sql = notesSql(database);
       const createStarted = performance.now();
       await conn.execute(sql.create);
@@ -68,9 +68,9 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
       return {
         notes: rows,
         table: `${database.catalog}.${database.schema}.notes`,
-        timing: { connectMs, createMs: queryStarted - createStarted, queryMs: done - queryStarted, totalMs: connectMs + (done - createStarted) },
+        timing: { connectMs, pooled, createMs: queryStarted - createStarted, queryMs: done - queryStarted, totalMs: connectMs + (done - createStarted) },
       };
-    }, { resumeTimeout: READ_RESUME_TIMEOUT_S }));
+    }, { idempotent: true }));
   } catch (cause) {
     loadError = databaseFailure(cause);
     console.error(`[notes] load failed: ${loadError.message}`);
@@ -125,7 +125,7 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
         {timing ? (
           <p id="notes-stats" className="muted small stats" aria-live="polite">
             {notes.length} {notes.length === 1 ? "note" : "notes"} in {formatDuration(timing.totalMs)} (connect{" "}
-            {formatDuration(timing.connectMs)}, create table if missing {formatDuration(timing.createMs)}, query{" "}
+            {formatConnect(timing)}, create table if missing {formatDuration(timing.createMs)}, query{" "}
             {formatDuration(timing.queryMs)}). Queried now; notes are never cached.
           </p>
         ) : null}
