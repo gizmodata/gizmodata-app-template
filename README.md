@@ -27,7 +27,13 @@ The URLs are on the app's page in GizmoData Cloud (**Apps**).
   | **pull** | GizmoData Cloud runs in a private network GitHub can't reach | Pushes the image, tagged with the commit SHA, to the environment's registry and ends. GizmoData Cloud picks it up within a minute, rolls it out, and reports the result as a **GitHub deployment on the commit** (the repository's **Environments** / **Deployments**). |
 
   A production release (the `release` job) is tagged and published only after the rollout succeeded, in both
-  modes: in pull mode the job waits up to 10 minutes for that GitHub deployment to report success.
+  modes: in pull mode the job waits up to 10 minutes for GizmoData Cloud's GitHub deployment (task
+  `gizmodata-rollout`) to report success. GitHub also records a deployment for the workflow job itself; that
+  one says nothing about the rollout and is ignored.
+- **The repository's first commit doesn't deploy.** When GizmoData Cloud creates the repository, `main` first
+  holds the template exactly as it is; its Deploy run ends at once, green, with "Not deployed: this commit is the
+  template before GizmoData Cloud named the app". GizmoData Cloud's next commit names the app (`package.json`,
+  `README.md`), and that run is the first deploy.
 - **No credentials live in this repository.** Every run authenticates with its own GitHub OIDC token, accepted
   only from this repository, for the GitHub environment (`dev` or `production`) matching the branch: by
   GizmoData Cloud in push mode (the registry credential it hands back is good for that one image repository for
@@ -44,6 +50,7 @@ The URLs are on the app's page in GizmoData Cloud (**Apps**).
   | `GIZMODATA_APP_ENVIRONMENT` | `dev` or `production` |
   | `IMAGE_REPOSITORY` | where the environment's images go |
   | `AWS_ROLE_ARN`, `AWS_REGION` | the role that may push to `IMAGE_REPOSITORY`, and its region (pull mode) |
+  | `GIZMODATA_DEPLOYER_LOGIN` | optional: GizmoData Cloud's GitHub App login; the release waits only for its deployments (pull mode) |
 
 - The image must listen on `PORT` (3000) and answer `GET /healthz` with 200. It runs as an unprivileged user
   (uid 10001) with a **read-only file system**: only `/tmp` is writable, and it is emptied when the pod restarts.
@@ -79,8 +86,17 @@ environment). Use the role to decide what a person may do in your app if you nee
 it. The session also keeps `sub`, the person's id in GizmoData Cloud, as a hint only: it changes if your
 organization moves to another GizmoData Cloud deployment, the email doesn't.
 
+**How long a session lasts.** At most **8 hours** from sign-in, however often the app is used; then the person
+signs in again. While it lasts, the app asks GizmoData Cloud **every 10 minutes** whether the person still has
+access ([`lib/session-check.mjs`](lib/session-check.mjs)): someone removed from the organization, or no longer a
+reader on the project environment, is signed out of the app within 10 minutes, and a changed role reaches the
+session the same way. If GizmoData Cloud can't be reached, sessions carry on for up to 30 minutes and then end.
+**Reset credentials** on the app's environment in GizmoData Cloud signs everyone out at once (it replaces the
+secret that encrypts sessions).
+
 The session lives in an encrypted `__Host-` cookie (Secure, no Domain), so no other site under the same domain
-can set or read it. Keep the session small: don't add large values (photos, lists) to it.
+can set or read it. It also holds the person's GizmoData Cloud access token, for those checks; the token never
+reaches the page. Keep the session small: don't add large values (photos, lists) to it.
 
 ## Data
 

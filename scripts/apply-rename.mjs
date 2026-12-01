@@ -4,6 +4,11 @@
 //
 //   node scripts/apply-rename.mjs --name <app> --title "<Display Name>"   # rename this checkout
 //   node scripts/apply-rename.mjs --check                                 # fail if a template name remains
+//   node scripts/apply-rename.mjs --state                                 # print "template" or "renamed"
+//
+// The Deploy workflow uses --state: a repository GitHub has just generated from the template has the template's
+// content on main until GizmoData Cloud's rename commit lands, and that first commit must not deploy or release.
+// The marker is package.json's "name", which the rename always changes (package.json is in rename.json).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -61,9 +66,24 @@ export function filesNamingTemplate(root) {
   });
 }
 
+/**
+ * "template" while package.json still has the template's name (the rename hasn't landed), else "renamed".
+ * @param {string} root
+ * @returns {'template' | 'renamed'}
+ */
+export function renameState(root) {
+  const { name } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  if (typeof name !== 'string' || !name) throw new Error('package.json has no "name".');
+  return name === TEMPLATE_NAME ? 'template' : 'renamed';
+}
+
 function main() {
-  const { values } = parseArgs({ options: { name: { type: 'string' }, title: { type: 'string' }, check: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { name: { type: 'string' }, title: { type: 'string' }, check: { type: 'boolean' }, state: { type: 'boolean' } } });
   const root = join(fileURLToPath(import.meta.url), '..', '..');
+  if (values.state) {
+    console.log(renameState(root));
+    return;
+  }
   if (values.check) {
     const left = filesNamingTemplate(root);
     if (left.length) {

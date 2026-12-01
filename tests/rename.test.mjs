@@ -47,3 +47,22 @@ test('app names and display names follow the contract', () => {
   assert.equal(appTitleProblem('FI Chargeback (Beta) & More, v2.1+'), null);
   for (const bad of ['', ' lead', 'quote"', 'a<b', 'back\\slash', 'x'.repeat(61)]) assert.notEqual(appTitleProblem(bad), null, bad);
 });
+
+test('the rename state: "template" until package.json carries the app name (Deploy skips until then)', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { renameState } = await import('../scripts/apply-rename.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'rename-state-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), readFileSync(join(root, 'package.json'), 'utf8'));
+    assert.equal(renameState(dir), isTemplate ? 'template' : 'renamed');
+    writeFileSync(join(dir, 'package.json'), renameText(readFileSync(join(root, 'package.json'), 'utf8'), { name: 'fi-chargeback', title: 'FI Chargeback' }));
+    assert.equal(renameState(dir), 'renamed');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: TEMPLATE_NAME }));
+    assert.equal(renameState(dir), 'template');
+    writeFileSync(join(dir, 'package.json'), '{}');
+    assert.throws(() => renameState(dir), /no "name"/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});

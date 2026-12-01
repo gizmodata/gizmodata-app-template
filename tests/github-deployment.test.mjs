@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DeployError, waitForGithubDeployment } from '../scripts/deploy.mjs';
+import { DeployError, ROLLOUT_TASK, waitForGithubDeployment } from '../scripts/deploy.mjs';
 
 const sha = '0123456789abcdef0123456789abcdef01234567';
 const env = { GITHUB_TOKEN: 'gh-token', GITHUB_REPOSITORY: 'acme/fi-chargeback', GITHUB_SHA: sha, GITHUB_API_URL: 'https://api.github.example' };
@@ -27,7 +27,9 @@ function clock() {
   let t = 0;
   return { now: () => t, sleep: async ms => { t += ms; } };
 }
-const deployment = (id, minute) => ({ id, created_at: `2026-12-01T00:${String(minute).padStart(2, '0')}:00Z` });
+// GizmoData Cloud's rollout report; the job's own deployment is GitHub's (task "deploy", made by whoever pushed).
+const deployment = (id, minute, extra = {}) => ({ id, task: ROLLOUT_TASK, creator: { login: 'gizmodata-cloud[bot]' }, created_at: `2026-12-01T00:${String(minute).padStart(2, '0')}:00Z`, ...extra });
+const jobDeployment = (id, minute) => ({ id, task: 'deploy', creator: { login: 'someone' }, created_at: `2026-12-01T00:${String(minute).padStart(2, '0')}:00Z` });
 
 test('waits for the deployment to appear and succeed, asking for this commit and environment', async () => {
   const { fetch, requests } = fakeGithub([
@@ -42,6 +44,7 @@ test('waits for the deployment to appear and succeed, asking for this commit and
   assert.equal(list.origin + list.pathname, 'https://api.github.example/repos/acme/fi-chargeback/deployments');
   assert.equal(list.searchParams.get('sha'), sha);
   assert.equal(list.searchParams.get('environment'), 'production');
+  assert.equal(list.searchParams.get('task'), 'gizmodata-rollout');
   assert.equal(requests[0].headers.Authorization, 'Bearer gh-token');
   assert.ok(requests.some(r => r.url.endsWith('/deployments/7/statuses?per_page=1')));
 });
@@ -89,4 +92,28 @@ test('settings are checked before any request', async () => {
   await assert.rejects(waitForGithubDeployment({ env, environment: 'staging', fetch: () => { throw new Error('no'); }, log: quiet }), /dev or production/);
   await assert.rejects(waitForGithubDeployment({ env: { ...env, GITHUB_TOKEN: '' }, environment: 'dev', log: quiet }), /Missing GITHUB_TOKEN/);
   await assert.rejects(waitForGithubDeployment({ env: { ...env, GITHUB_SHA: 'main' }, environment: 'dev', log: quiet }), /not a commit SHA/);
+});
+
+test('the workflow job\'s own deployment never counts: only GizmoData Cloud\'s rollout decides (review 07)', async () => {
+  // GitHub's deployment for the build-deploy job exists from the start, already success; GizmoData Cloud's
+  // appears later and fails. Even a GitHub that ignored the task filter must not let the job's one through.
+  const { fetch } = fakeGithub([
+    { deployments: [jobDeployment(100, 0)], statuses: { 100: [{ state: 'success' }] } },
+    { deployments: [jobDeployment(100, 0), deployment(101, 1)], statuses: { 100: [{ state: 'success' }], 101: [{ state: 'in_progress' }] } },
+    { deployments: [jobDeployment(100, 0), deployment(101, 1)], statuses: { 100: [{ state: 'success' }], 101: [{ state: 'failure', description: 'image pull failed' }] } },
+  ]);
+  await assert.rejects(waitForGithubDeployment({ env, environment: 'production', fetch, ...clock(), log: quiet }), /failed: image pull failed/);
+  // And with only the job's deployment, the wait runs out instead of releasing.
+  const onlyJob = fakeGithub([{ deployments: [jobDeployment(100, 0)], statuses: { 100: [{ state: 'success' }] } }]);
+  await assert.rejects(waitForGithubDeployment({ env, environment: 'production', fetch: onlyJob.fetch, ...clock(), log: quiet }), /GizmoData Cloud has not reported one/);
+});
+
+test('with GIZMODATA_DEPLOYER_LOGIN set, a rollout deployment by anyone else is ignored', async () => {
+  const { fetch } = fakeGithub([
+    { deployments: [deployment(7, 1), deployment(8, 2, { creator: { login: 'mallory' } })], statuses: { 7: [{ state: 'success' }], 8: [{ state: 'failure' }] } },
+  ]);
+  const result = await waitForGithubDeployment({ env: { ...env, GIZMODATA_DEPLOYER_LOGIN: 'gizmodata-cloud[bot]' }, environment: 'production', fetch, ...clock(), log: quiet });
+  assert.equal(result.id, 7);
+  const impostor = fakeGithub([{ deployments: [deployment(8, 2, { creator: { login: 'mallory' } })], statuses: { 8: [{ state: 'success' }] } }]);
+  await assert.rejects(waitForGithubDeployment({ env: { ...env, GIZMODATA_DEPLOYER_LOGIN: 'gizmodata-cloud[bot]' }, environment: 'production', fetch: impostor.fetch, ...clock(), log: quiet }), /has not reported one/);
 });

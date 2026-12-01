@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sign-in with GizmoData Cloud (Auth.js, OpenID Connect with PKCE). The sign-in client and Auth.js's secret are
   read from the files GizmoData Cloud mounts, on every request, so a replaced secret is used at once. Users are
   keyed by email; every Auth.js cookie is a `__Host-` cookie over https.
+  A session lasts at most 8 hours, and every 10 minutes the app asks GizmoData Cloud whether the person still has
+  access: someone removed from the organization (or no longer a reader) is signed out within 10 minutes, and a
+  changed role is applied.
 - A Hardcharger connection as the app environment's own service user, with settings and password read from the
   mounted files for every new connection. Over TLS the server's certificate is always verified, against
   `tls_server_name` from `database.json` when the cluster is reached by an address its certificate doesn't name.
@@ -30,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **push** pushes the image with a short-lived credential from GizmoData Cloud and deploys with the run's GitHub
   OIDC token, waiting for the result; **pull** (for a GizmoData Cloud deployment GitHub can't reach) pushes the
   image with the environment's AWS role, and GizmoData Cloud reports the rollout as a GitHub deployment on the
-  commit. The repository holds no credentials.
+  commit; the release waits for that deployment (task `gizmodata-rollout`), never the one GitHub records for
+  the workflow job. The repository holds no credentials. The repository's first commit, the template before
+  GizmoData Cloud names the app, doesn't deploy: the naming commit is the first deploy.
 - CI for pull requests: tests, type check, build, the image started read-only, and release checks.
 - README, AGENTS.md and CLAUDE.md for people and coding agents.

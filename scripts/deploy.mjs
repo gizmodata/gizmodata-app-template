@@ -12,7 +12,10 @@
 //   node scripts/deploy.mjs wait-github-deployment --environment <dev|production>
 //       Pull mode (a private GizmoData Cloud deployment pulls the image itself): wait, up to 10 minutes, until
 //       the newest GitHub deployment of this commit (GITHUB_SHA) to that environment reports success (exit 0)
-//       or failure/error (exit 1). Uses GITHUB_TOKEN (deployments: read), GITHUB_API_URL, GITHUB_REPOSITORY.
+//       or failure/error (exit 1). Uses GITHUB_TOKEN (deployments: read), GITHUB_API_URL, GITHUB_REPOSITORY, and
+//       GIZMODATA_DEPLOYER_LOGIN (optional: the login of GizmoData Cloud's GitHub App, e.g. "<slug>[bot]").
+//       Only GizmoData Cloud's deployments count (task "gizmodata-rollout"): GitHub creates its own deployment for
+//       every job that names an environment, and that one says nothing about the rollout.
 //
 // The first two are the push mode (GIZMODATA_DEPLOY_MODE unset or "push"), where GitHub's runners reach
 // GizmoData Cloud's API.
@@ -184,12 +187,15 @@ export async function deployAndWait({ client, body, sleep = ms => new Promise(re
   }
 }
 
+export const ROLLOUT_TASK = 'gizmodata-rollout';
 const GITHUB_DONE = new Set(['success', 'inactive']);
 const GITHUB_FAILED = new Set(['failure', 'error']);
 
 /**
  * Pull mode: wait for GizmoData Cloud's report of the rollout, a GitHub deployment of this commit to this
- * environment. The newest such deployment counts (a rerun of the same commit adds a new one). Its newest status
+ * environment with task "gizmodata-rollout" (and, when GIZMODATA_DEPLOYER_LOGIN is set, created by that login).
+ * Every other deployment is ignored, above all the one GitHub creates for the workflow job itself (task
+ * "deploy", creator github-actions[bot], success as soon as the job ends). The newest matching deployment counts (a rerun of the same commit adds a new one). Its newest status
  * decides: success ends the wait; failure or error fails it; anything else (none yet, queued, pending,
  * in_progress) keeps waiting. `inactive` counts as success: GitHub marks a deployment inactive only after it
  * succeeded and a later one to the same environment replaced it.
@@ -212,14 +218,17 @@ export async function waitForGithubDeployment({ env, environment, fetch: fetchIm
     }
     return response.json();
   }
-  const query = `?sha=${env.GITHUB_SHA}&environment=${encodeURIComponent(environment)}&per_page=100`;
+  const query = `?sha=${env.GITHUB_SHA}&environment=${encodeURIComponent(environment)}&task=${ROLLOUT_TASK}&per_page=100`;
+  const deployer = env.GIZMODATA_DEPLOYER_LOGIN || null;
+  // Checked here too, not only by the query: the filter is what keeps the job's own deployment out.
+  const isRollout = d => d?.task === ROLLOUT_TASK && (!deployer || d?.creator?.login === deployer);
   const deadline = now() + timeoutMs;
   let last = null;
   for (;;) {
     try {
       const deployments = await get(`/deployments${query}`);
       // The API lists newest first; sort anyway, by creation time then id.
-      const newest = [...deployments].sort((a, b) => (Date.parse(b.created_at) - Date.parse(a.created_at)) || (b.id - a.id))[0];
+      const newest = deployments.filter(isRollout).sort((a, b) => (Date.parse(b.created_at) - Date.parse(a.created_at)) || (b.id - a.id))[0];
       if (newest) {
         const statuses = await get(`/deployments/${newest.id}/statuses?per_page=1`);
         const state = statuses[0]?.state ?? 'pending';
@@ -227,7 +236,7 @@ export async function waitForGithubDeployment({ env, environment, fetch: fetchIm
         if (seen !== last) log(`GitHub deployment ${newest.id} (${environment}): ${state}${statuses[0]?.description ? ` (${statuses[0].description})` : ''}`);
         last = seen;
         if (GITHUB_DONE.has(state)) return { id: newest.id, state, url: statuses[0]?.environment_url || undefined };
-        if (GITHUB_FAILED.has(state)) throw new DeployError(`The rollout of this commit to ${environment} failed: ${statuses[0]?.description || state}. See the repository's Environments / Deployments, and the app's page in GizmoData Cloud.`);
+        if (GITHUB_FAILED.has(state)) throw new DeployError(`The rollout of this commit to ${environment} failed: ${(statuses[0]?.description || state).replace(/\.$/, "")}. See the repository's Environments / Deployments, and the app's page in GizmoData Cloud.`);
       } else if (last === null) {
         log(`Waiting for GizmoData Cloud to pick up this commit for ${environment}…`);
         last = 'none';

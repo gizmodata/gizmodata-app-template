@@ -29,12 +29,28 @@ jobs:
     outputs:
       environment: ${{ steps.pick.outputs.environment }}
       version: ${{ steps.version.outputs.version }}
+      renamed: ${{ steps.renamed.outputs.renamed }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+
+      # A repository GitHub has just generated from the template starts with the template's own content on main
+      # (one push, so one run of this workflow) until GizmoData Cloud's rename commit names the app. That first
+      # commit must neither deploy nor release; the rename commit's run is the app's first deploy.
+      - id: renamed
+        name: Check the app has been named
+        run: |
+          state="$(node scripts/apply-rename.mjs --state)"
+          if [ "$state" = renamed ]; then
+            echo "renamed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "renamed=false" >> "$GITHUB_OUTPUT"
+            echo "Not deployed: this commit is the template before GizmoData Cloud named the app. The rename commit that follows deploys it." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Not deployed: this commit is the template before GizmoData Cloud named the app."
+          fi
 
       - id: pick
         name: Choose the environment
@@ -68,6 +84,7 @@ jobs:
 
   build-deploy:
     needs: setup
+    if: needs.setup.outputs.renamed == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     # The GitHub environment selects GizmoData Cloud's variables for it, and puts its name in the OIDC token,
@@ -76,6 +93,8 @@ jobs:
       name: ${{ needs.setup.outputs.environment }}
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      # Environment variables reach only jobs bound to the environment; the release job isn't, so pass it on.
+      deployer-login: ${{ vars.GIZMODATA_DEPLOYER_LOGIN }}
     # id-token: write for both modes: push mode's calls to GizmoData Cloud, pull mode's AWS role.
     permissions:
       contents: read
@@ -246,6 +265,7 @@ jobs:
         if: needs.build-deploy.outputs.mode == 'pull'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GIZMODATA_DEPLOYER_LOGIN: ${{ needs.build-deploy.outputs.deployer-login }}
         run: node scripts/deploy.mjs wait-github-deployment --environment production
 
       - id: existing

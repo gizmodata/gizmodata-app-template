@@ -31,7 +31,10 @@ access or deployment.
 - Key users by email; `sub` is a hint only (it changes if the organization moves). The session also carries
   `role` (admin | writer | reader on the app's project environment). Authorization inside the app is your code:
   session presence is the template's only rule. Check `auth()` on the server before any query.
-- Keep the session small (no photos, lists or tokens) and keep the `__Host-` cookie names (lib/auth-settings.mjs).
+- Keep the session small (no photos or lists) and keep the `__Host-` cookie names (lib/auth-settings.mjs). The
+  encrypted cookie carries the person's access token for re-checks; never put it in the session object or a page.
+- Keep the 8-hour session limit and the 10-minute re-check with GizmoData Cloud (lib/auth-config.mjs,
+  lib/session-check.mjs): they are what signs out someone whose access was removed. Don't lengthen them.
 
 ## Data: Hardcharger (DuckDB 2.0)
 

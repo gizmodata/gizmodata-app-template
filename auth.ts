@@ -1,6 +1,7 @@
 import NextAuth, { type NextAuthConfig } from "next-auth";
 import { readAuthSecret, readOidcConfig } from "@/lib/runtime-config.mjs";
-import { authCookies } from "@/lib/auth-settings.mjs";
+import { buildAuthConfig } from "@/lib/auth-config.mjs";
+import { createSessionChecker } from "@/lib/session-check.mjs";
 
 // Sign-in with GizmoData Cloud: one OpenID Connect client per app environment, registered by GizmoData Cloud and
 // mounted into the pod as /var/run/gizmodata-app/oidc.json (issuer, client_id, client_secret), with Auth.js's
@@ -12,6 +13,11 @@ import { authCookies } from "@/lib/auth-settings.mjs";
 // writer | reader); this template keeps email (the key for users), name and role in the session. Key your own
 // user records by email: sub is the user's id in GizmoData Cloud and can change if the organization moves.
 //
+// That decision is re-checked while the session lives (lib/session-check.mjs): a session lasts at most 8 hours,
+// and every 10 minutes the person's access token (kept encrypted in the session cookie, never sent to the
+// browser in clear) is shown to GizmoData Cloud's userinfo endpoint. When access is gone (removed from the
+// organization, or no longer a reader on the project environment) the session ends; a changed role is applied.
+//
 // The callback URL comes from AUTH_URL, which scripts/start.mjs sets from APP_URL (+ /api/auth) before Next.js
 // starts, so it is exactly the redirect URI GizmoData Cloud registered. Locally, set AUTH_URL yourself.
 
@@ -21,53 +27,10 @@ declare module "next-auth" {
   }
 }
 
-type GizmoDataProfile = { sub: string; email?: string; name?: string; role?: string; org_id?: string };
+// One per server process: it remembers, per access token, when GizmoData Cloud last confirmed it.
+const sessionChecker = createSessionChecker();
 
-export const { handlers, auth, signIn, signOut } = NextAuth((): NextAuthConfig => {
-  const oidc = readOidcConfig();
-  return {
-    secret: readAuthSecret(),
-    trustHost: true,
-    session: { strategy: "jwt" },
-    cookies: authCookies(process.env),
-    pages: { signIn: "/" },
-    providers: [
-      {
-        id: "gizmodata",
-        name: "GizmoData Cloud",
-        type: "oidc",
-        issuer: oidc.issuer,
-        clientId: oidc.clientId,
-        clientSecret: oidc.clientSecret,
-        checks: ["pkce", "state"],
-        authorization: { params: { scope: "openid email profile" } },
-        profile(profile: GizmoDataProfile) {
-          // Keep the session cookie small: only what the app shows.
-          return { id: profile.sub, email: profile.email, name: profile.name ?? profile.email, role: profile.role ?? null };
-        },
-      },
-    ],
-    callbacks: {
-      // No email, no session: every app keys its users by email.
-      signIn({ profile }) {
-        return typeof profile?.email === "string" && profile.email.length > 0;
-      },
-      jwt({ token, profile }) {
-        if (profile) {
-          token.email = profile.email as string;
-          token.name = (profile.name as string | undefined) ?? (profile.email as string);
-          token.role = (profile.role as string | undefined) ?? null;
-          token.sub = profile.sub ?? token.sub;
-        }
-        return token;
-      },
-      session({ session, token }) {
-        session.user.email = token.email as string;
-        session.user.name = (token.name as string | null | undefined) ?? null;
-        session.user.role = (token.role as string | null | undefined) ?? null;
-        session.user.sub = token.sub ?? null;
-        return session;
-      },
-    },
-  };
-});
+export const { handlers, auth, signIn, signOut } = NextAuth(
+  (): NextAuthConfig =>
+    buildAuthConfig({ oidc: readOidcConfig(), secret: readAuthSecret(), env: process.env, sessionChecker }) as unknown as NextAuthConfig,
+);
