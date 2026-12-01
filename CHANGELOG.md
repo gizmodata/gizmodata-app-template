@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Query figures on the home and Notes pages: each result shows its rows, total time, connect time and query time
+  (measured on the server around the database calls), and whether it was queried now or served from the pod's
+  cache, with the original query's times and its age. A line at the top counts the page's queries and its time.
+- **Refresh** for each query and **Refresh all**: they run the queries again past the cache, at most once every
+  5 seconds per query in each pod, sharing any query already running. They work without JavaScript too.
+- A connection pool in each pod: up to 4 Hardcharger connections stay open between requests, so most queries skip
+  the sign-in (about 50 ms locally; the figures say "connect 0 ms (pooled)"). An idle connection sends nothing and
+  is closed after 60 seconds, so the pool never keeps a cluster from idle-stopping. Connections are reused only
+  with the password they were opened with, a dead one is replaced once, and all are closed when the pod stops.
+- A stopped or starting database is shown as such: "The database is waking up (or stopped)", with automatic
+  retries (5 s up to 30 s apart, eight times) and **Refresh now**, instead of a permission hint. Page reads no
+  longer wait up to 10 minutes for a stopped cluster to start; they fail at once and retry.
+
+### Fixed
+
+- The hint to check the app's roles is shown only for a permission error or a table the app can't see.
+- README: the app's page in GizmoData Cloud offers Stop and Start, not redeploy or roll back; deploy again by
+  pushing (or reverting) a commit.
+
+### Changed
+
+- A merge to `main` deploys production without a version bump: when `main`'s version is already released, the
+  Deploy workflow commits the next patch version with its dated CHANGELOG section (the `[Unreleased]` entries, or
+  "Deployed from commit `<sha>`" when there are none) to `main`, deploys that commit and tags it. A minor or major
+  version you prepare yourself (`npm run release:prepare -- minor`) is used as it is. The release commit starts no
+  further run; `dev` is fast-forwarded to it when it holds nothing `main` doesn't. Pull requests into `main` are no
+  longer refused for an unchanged version; CI says which version the merge will release.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

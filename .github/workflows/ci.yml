@@ -27,19 +27,17 @@ jobs:
       - run: npm run build
       - name: Version files are consistent
         run: node scripts/release.mjs check
-      # A merge to main deploys production and publishes vX.Y.Z, so a pull request into main must carry a new
-      # version and its CHANGELOG section.
-      - name: Pull request into main is a release
+      # A merge to main deploys production and publishes vX.Y.Z. A pull request needs no version bump: when main's
+      # version is already released, the Deploy workflow releases the next patch version itself. This only says
+      # which version the merge will release (and fails if the planner can't make one, e.g. no [Unreleased]).
+      - name: Version this merge will release
         if: github.base_ref == 'main'
         run: |
-          git fetch --quiet --depth=1 origin main
-          previous="$(git show FETCH_HEAD:package.json | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")"
-          node scripts/release.mjs check --release --previous "$previous"
-          version="$(node -p "require('./package.json').version")"
-          if [ -n "$(git ls-remote --tags origin "refs/tags/v${version}")" ]; then
-            echo "::error::v${version} is already released. Run: npm run release:prepare -- <major|minor|patch>"
-            exit 1
-          fi
+          tags_file="$RUNNER_TEMP/tags.txt"
+          git ls-remote --tags origin 'refs/tags/v*' > "$tags_file"
+          plan="$(node scripts/release.mjs auto --dry-run --sha "$GITHUB_SHA" --tags-file "$tags_file")"
+          version="$(sed -n 's/^version=//p' <<<"$plan")"
+          echo "::notice::Merging this pull request releases v${version}."
 
   # The image starts as GizmoData Cloud runs it: uid 10001, read-only root file system, only /tmp writable.
   container:

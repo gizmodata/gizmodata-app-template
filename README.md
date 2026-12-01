@@ -16,7 +16,7 @@ and its database credentials).
 The URLs are on the app's page in GizmoData Cloud (**Apps**).
 
 - **Push to `dev`** to deploy the dev environment. **Merge a pull request from `dev` into `main`** to deploy
-  production; that is a release (see [Versioning and releases](#versioning-and-releases)).
+  production; that is a release, numbered for you (see [Versioning and releases](#versioning-and-releases)).
 - The **Deploy** workflow (`.github/workflows/deploy.yml`) runs the tests and builds the image (linux/arm64) on
   an Arm runner. What happens next depends on the environment's deploy mode (the `GIZMODATA_DEPLOY_MODE`
   variable, set by GizmoData Cloud):
@@ -57,7 +57,10 @@ The URLs are on the app's page in GizmoData Cloud (**Apps**).
   Keep no state in the pod (sessions are in signed cookies, data in Hardcharger), so any copy of the app can
   answer any request.
 
-You can also redeploy, roll back, stop and start each environment from the app's page in GizmoData Cloud.
+On the app's page in GizmoData Cloud you can **Stop** and **Start** each environment (Start runs the version
+deployed last), change its size and who may reach it, **Reset database credentials**, and see its last deploy and
+deploy history. Redeploy and roll back aren't available there yet: push a new commit to deploy again (or rerun the
+latest Deploy run on GitHub), and revert a commit to go back.
 
 ## What the app gets at run time
 
@@ -91,7 +94,7 @@ signs in again. While it lasts, the app asks GizmoData Cloud **every 10 minutes*
 access ([`lib/session-check.mjs`](lib/session-check.mjs)): someone removed from the organization, or no longer a
 reader on the project environment, is signed out of the app within 10 minutes, and a changed role reaches the
 session the same way. If GizmoData Cloud can't be reached, sessions carry on for up to 30 minutes and then end.
-**Reset credentials** on the app's environment in GizmoData Cloud signs everyone out at once (it replaces the
+**Reset database credentials** on the app's environment in GizmoData Cloud signs everyone out at once (it replaces the
 secret that encrypts sessions).
 
 The session lives in an encrypted `__Host-` cookie (Secure, no Domain), so no other site under the same domain
@@ -103,6 +106,13 @@ reaches the page. Keep the session small: don't add large values (photos, lists)
 The app connects to its Hardcharger cluster (GizmoData's DuckDB 2.0 server) with the
 [`@gizmodata/hardcharger`](https://www.npmjs.com/package/@gizmodata/hardcharger) client
 ([`lib/hardcharger.mjs`](lib/hardcharger.mjs)), as its own service user, one connection per unit of work.
+Connections come from a small pool in each pod ([`lib/connection-pool.mjs`](lib/connection-pool.mjs)): up to 4 stay
+open between requests, so most queries skip the sign-in (the figures then say "connect 0 ms (pooled)"). An idle
+connection sends nothing at all and is closed after 60 seconds unused, and GizmoData Cloud's idle stop counts
+statements, not open connections, so the pool never keeps a cluster running. A connection is reused only with the
+password it was opened with (after **Reset database credentials** the next request opens a new one), one that
+fails is closed, a dead one (the cluster restarted or stopped) is replaced once, and the pod closes them all when it
+stops.
 
 | | dev | production |
 | --- | --- | --- |
@@ -132,16 +142,26 @@ The app connects to its Hardcharger cluster (GizmoData's DuckDB 2.0 server) with
 
 Read-only results go through [`lib/cache.mjs`](lib/cache.mjs), a small in-process cache per pod (fresh for a
 TTL, then served stale while one background query refreshes it; concurrent requests share one query; failures
-are never cached). Every data-backed page should cache its read-only queries this way; see
+are never cached; `force: true` queries again at once, at most once per key every few seconds). Every
+data-backed page should cache its read-only queries this way; see
 [`AGENTS.md`](AGENTS.md) for the rules. Writes are never cached; after a write that changes cached data, call
 `invalidate()`.
 
 ## Pages
 
 - `/`: sign-in, then two queries over `tpch_gizmodata` (top customers by revenue, revenue by nation) with their
-  SQL.
+  SQL. Each result shows its figures, measured on the server around the database calls: rows, total time, connect
+  time and query time, and whether it was queried now or served from the pod's cache (with the original query's
+  times and its age). A line at the top counts the page's queries and its time. **Refresh** (per query) and
+  **Refresh all** run them again past the cache, at most once every 5 seconds per query in each pod; a refresh
+  pressed sooner, or while the query is already running, gets that result.
+- **A stopped cluster.** When the database doesn't answer because its Hardcharger cluster is stopped or starting
+  (auto-resume starts it on the app's sign-in, which takes from tens of seconds to a couple of minutes), the pages
+  say "The database is waking up (or stopped)" and retry on their own (after 5, 10, 15, 20, then 30 seconds, eight
+  times), with a **Refresh now** button. The hint to check the app's roles is shown only for a permission error
+  or a table the app can't see ([`lib/database-errors.mjs`](lib/database-errors.mjs)).
 - `/notes`: creates a `notes` table in the app's own schema if it isn't there, and adds and lists notes: proof
-  that the app can write to its schema.
+  that the app can write to its schema. Its read is never cached; it shows the same figures and a **Refresh**.
 - **About** (in the header, signed in only): version, environment, commit, repository link.
 - `/healthz`: 200 for the platform's probes; never touches the database.
 
@@ -213,18 +233,30 @@ docker run --rm --read-only --tmpfs /tmp --user 10001:10001 -p 127.0.0.1:3000:30
   plain `X.Y.Z`, tagged `vX.Y.Z`.
 - **[`CHANGELOG.md`](CHANGELOG.md)** follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): every
   change adds an entry under `## [Unreleased]`.
-- **A merge to `main` is a release.** Before opening the pull request from `dev` to `main`, prepare the release
-  on `dev` and commit the result:
+- **A merge to `main` is a release, with no version bump needed.** The Deploy workflow picks the version
+  ([`scripts/release.mjs`](scripts/release.mjs) `auto`):
+  - `main`'s version is already released (its tag exists): the next **patch** version. The workflow commits
+    `Release vX.Y.Z [skip ci]` to `main` (as `github-actions[bot]`) with the new version and a dated CHANGELOG
+    section holding the `[Unreleased]` entries, or one line, "Deployed from commit `<sha>`", when there are
+    none, and deploys that commit. It also fast-forwards `dev` to it when `dev` has nothing `main` doesn't;
+    otherwise merge `main` into `dev` yourself, keeping entries added since under `[Unreleased]`.
+  - A version you bumped yourself and haven't released (for a **minor** or **major** release): that version, as
+    it is. Prepare it on `dev` and merge it:
 
-  ```bash
-  npm run release:prepare -- minor   # or major, patch, or an explicit X.Y.Z
-  npm run release:check -- --release
-  ```
+    ```bash
+    npm run release:prepare -- minor   # or major, or an explicit X.Y.Z
+    npm run release:check -- --release
+    ```
 
-  CI on a pull request into `main` fails unless the version is new and has a non-empty, dated CHANGELOG
-  section. After production rolls out, the Deploy workflow tags `vX.Y.Z` at the deployed commit and publishes
-  the GitHub Release with that section as its notes. Nobody pushes tags by hand; one version is one production
-  commit.
+  - The release commit is pushed with the run's own `GITHUB_TOKEN`, and GitHub starts no workflow for such a
+    push, so it never starts another deploy. A rerun of a released commit redeploys it unchanged. If `main` has
+    moved on while a run waited, that run stops and the newer commit's run releases everything.
+  - The workflow needs to push to `main`: a branch rule that blocks GitHub Actions makes the deploy fail with
+    that reason (then release by hand with `npm run release:prepare -- patch`).
+
+  CI on a pull request into `main` says which version the merge will release. After production rolls out, the
+  Deploy workflow tags `vX.Y.Z` at the deployed commit and publishes the GitHub Release with that section as its
+  notes. Nobody pushes tags by hand; one version is one production commit.
 
 ## For coding agents
 

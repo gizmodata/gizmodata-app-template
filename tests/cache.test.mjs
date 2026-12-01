@@ -113,3 +113,85 @@ test('the cache is bounded and evicts the oldest entry', async () => {
   await cached({ key: 'a', ttlMs: 1000, load });
   assert.equal(calls, 4);
 });
+
+test('a forced refresh queries again even when the entry is fresh', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 0 });
+  let calls = 0;
+  const load = async () => ++calls;
+  await cached({ key: 'a', ttlMs: 60_000, load });
+  mock.timers.setTime(6000);
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load, force: true }), 2);
+  // Ordinary requests then get the new value from the cache.
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load }), 2);
+  assert.equal(calls, 2);
+});
+
+test('forced refreshes of one key run at most once per interval in the pod', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 0 });
+  let calls = 0;
+  const load = async () => ++calls;
+  await cached({ key: 'a', ttlMs: 60_000, load });
+  mock.timers.setTime(1000);
+  // Queried a second ago: the forced request gets that result.
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load, force: true }), 1);
+  mock.timers.setTime(5000);
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load, force: true }), 2);
+  mock.timers.setTime(7000);
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load, force: true }), 2);
+  assert.equal(calls, 2);
+  mock.timers.setTime(10_000);
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load, force: true, minForceIntervalMs: 2000 }), 3);
+});
+
+test('concurrent forced refreshes share one query, and ordinary requests keep the old value meanwhile', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 0 });
+  let calls = 0;
+  let release;
+  await cached({ key: 'a', ttlMs: 60_000, load: async () => ++calls });
+  mock.timers.setTime(10_000);
+  const slow = () => new Promise(resolve => { release = () => resolve(++calls); });
+  const forced = [1, 2, 3].map(() => cached({ key: 'a', ttlMs: 60_000, load: slow, force: true }));
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load: slow }), 1);
+  await settle();
+  release();
+  assert.deepEqual(await Promise.all(forced), [2, 2, 2]);
+  assert.equal(calls, 2);
+});
+
+test('a forced refresh shares a first query still running', async () => {
+  let calls = 0;
+  let release;
+  const slow = () => new Promise(resolve => { release = () => resolve(++calls); });
+  const first = cached({ key: 'a', ttlMs: 60_000, load: slow });
+  const forced = cached({ key: 'a', ttlMs: 60_000, load: slow, force: true });
+  await settle();
+  release();
+  assert.deepEqual(await Promise.all([first, forced]), [1, 1]);
+  assert.equal(calls, 1);
+});
+
+test('a forced refresh that fails reports the error and keeps the old value for everyone else', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 0 });
+  await cached({ key: 'a', ttlMs: 60_000, load: async () => 'old' });
+  mock.timers.setTime(10_000);
+  await assert.rejects(cached({ key: 'a', ttlMs: 60_000, load: async () => { throw new Error('cluster stopped'); }, force: true }), /cluster stopped/);
+  await settle();
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load: async () => 'new' }), 'old');
+  // The next forced refresh may try again at once.
+  assert.equal(await cached({ key: 'a', ttlMs: 60_000, load: async () => 'new', force: true }), 'new');
+});
+
+test('a background refresh running when a refresh is forced is shared', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 0 });
+  let calls = 0;
+  let release;
+  await cached({ key: 'a', ttlMs: 1000, staleMs: 60_000, load: async () => ++calls });
+  mock.timers.setTime(5000);
+  const slow = () => new Promise(resolve => { release = () => resolve(++calls); });
+  assert.equal(await cached({ key: 'a', ttlMs: 1000, staleMs: 60_000, load: slow }), 1);
+  const forced = cached({ key: 'a', ttlMs: 1000, staleMs: 60_000, load: slow, force: true });
+  await settle();
+  release();
+  assert.equal(await forced, 2);
+  assert.equal(calls, 2);
+});

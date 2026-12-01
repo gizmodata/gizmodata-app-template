@@ -1,8 +1,11 @@
 import { redirect } from "next/navigation";
 import { withConnection, rowsOf } from "@/lib/hardcharger.mjs";
 import { NOTE_MAX_LENGTH, notesSql, parseNote, utcTimestamp } from "@/lib/notes-sql.mjs";
-import { currentSession, describeDatabaseError } from "@/lib/session";
+import { describePage, formatConnect, formatDuration } from "@/lib/query-stats.mjs";
+import { currentSession, databaseFailure, describeDatabaseError } from "@/lib/session";
 import ConfigProblem from "../components/config-problem";
+import DatabaseProblem, { WakingBanner } from "../components/database-problem";
+import RefreshButton, { ForgetRefreshParam } from "../components/refresh-button";
 
 // Notes: proves the app can write to its own schema. The table is created there the first time the page opens.
 // Writes are never cached; reads here aren't either, so a new note shows at once.
@@ -39,36 +42,58 @@ async function addNote(formData: FormData) {
   redirect("/notes");
 }
 
-export default async function NotesPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+type Timing = { connectMs: number; pooled: boolean; createMs: number; queryMs: number; totalMs: number };
+
+export default async function NotesPage({ searchParams }: { searchParams: Promise<{ error?: string; refresh?: string | string[] }> }) {
   const { session, configError } = await currentSession();
   if (configError) return <ConfigProblem message={configError} />;
   if (!session?.user) redirect("/");
-  const { error } = await searchParams;
+  const { error, refresh } = await searchParams;
   const message = typeof error === "string" ? MESSAGES[error] : undefined;
 
+  // Not cached, so every visit (and Refresh) reads the table. The times are measured here, around the driver's calls.
   let notes: Note[] = [];
   let table = "";
-  let loadError: string | null = null;
+  let timing: Timing | null = null;
+  let loadError: ReturnType<typeof databaseFailure> | null = null;
+  const started = performance.now();
   try {
-    ({ notes, table } = await withConnection(async (conn, database) => {
+    ({ notes, table, timing } = await withConnection<{ notes: Note[]; table: string; timing: Timing }>(async (conn, database, { connectMs, pooled }) => {
       const sql = notesSql(database);
+      const createStarted = performance.now();
       await conn.execute(sql.create);
-      return { notes: rowsOf(await conn.query(sql.list)) as Note[], table: `${database.catalog}.${database.schema}.notes` };
-    }));
+      const queryStarted = performance.now();
+      const rows = rowsOf(await conn.query(sql.list)) as Note[];
+      const done = performance.now();
+      return {
+        notes: rows,
+        table: `${database.catalog}.${database.schema}.notes`,
+        timing: { connectMs, pooled, createMs: queryStarted - createStarted, queryMs: done - queryStarted, totalMs: connectMs + (done - createStarted) },
+      };
+    }, { idempotent: true }));
   } catch (cause) {
-    loadError = describeDatabaseError(cause);
-    console.error(`[notes] load failed: ${loadError}`);
+    loadError = databaseFailure(cause);
+    console.error(`[notes] load failed: ${loadError.message}`);
   }
+  const elapsedMs = performance.now() - started;
 
   return (
     <>
+      {refresh !== undefined ? <ForgetRefreshParam render={Date.now()} /> : null}
       <section className="intro">
         <h1>Notes</h1>
         <p className="muted">
           Stored in {table ? <code>{table}</code> : "the app’s own schema"}, which this app owns: it creates the
           table the first time this page opens.
         </p>
+        <div className="page-stats">
+          <p id="page-stats" className="muted small" aria-live="polite">
+            {describePage([{ failed: loadError !== null, fromCache: false }], elapsedMs)}
+          </p>
+          <RefreshButton path="/notes" value="all" label="Refresh" describedBy="page-stats" />
+        </div>
       </section>
+      {loadError?.kind === "waking" ? <WakingBanner path="/notes" /> : null}
       <section className="card">
         <form action={addNote} className="note-form">
           <label htmlFor="body">New note</label>
@@ -82,7 +107,9 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
       <section className="card">
         <h2>Latest notes</h2>
         {loadError ? (
-          <p role="alert" className="error">The notes could not be read. {loadError}</p>
+          <DatabaseProblem id="notes-stats" failure={loadError} what="The notes">
+            The app&rsquo;s own schema should always be readable: ask an administrator to check the app&rsquo;s roles.
+          </DatabaseProblem>
         ) : notes.length === 0 ? (
           <p className="muted">No notes yet.</p>
         ) : (
@@ -95,6 +122,13 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
             ))}
           </ul>
         )}
+        {timing ? (
+          <p id="notes-stats" className="muted small stats" aria-live="polite">
+            {notes.length} {notes.length === 1 ? "note" : "notes"} in {formatDuration(timing.totalMs)} (connect{" "}
+            {formatConnect(timing)}, create table if missing {formatDuration(timing.createMs)}, query{" "}
+            {formatDuration(timing.queryMs)}). Queried now; notes are never cached.
+          </p>
+        ) : null}
       </section>
     </>
   );

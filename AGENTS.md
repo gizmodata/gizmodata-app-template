@@ -38,9 +38,15 @@ access or deployment.
 
 ## Data: Hardcharger (DuckDB 2.0)
 
-- Connect only through lib/hardcharger.mjs (`withConnection`, `queryRows`): one connection per unit of work,
-  always closed, never shared between concurrent requests. Don't build a connection pool that outlives a
-  password reset.
+- Connect only through lib/hardcharger.mjs (`withConnection`, `queryRows`, `timedQueryRows`): one connection per
+  unit of work, never shared between concurrent requests, taken from the pod's small pool (lib/connection-pool.mjs:
+  up to 4 kept open, each closed after 60 s unused). Keep the pool's rules: no traffic of any kind on an idle
+  connection (no pings or keep-alive queries: an app must let its cluster idle-stop), reuse only under the exact
+  settings and password it was opened with (read from the files for every unit of work, so a password reset closes
+  the old ones), a connection whose work failed is closed, and a dead pooled one is retried once on a new
+  connection only for errors where the server ran nothing (pass `{ idempotent: true }` for reads, which may also
+  retry a lost answer). Leave a connection as you found it: no `USE`, `SET` or open transaction at the end of the
+  work (use `conn.transaction(...)`).
 - The app environment owns its schema (database.json "schema" in "catalog"): create, alter and drop its own
   tables there. Name tables in full (`"catalog"."schema".table`, identifiers via quoteIdentifier). It can also
   read `tpch_gizmodata` (the TPC-H sample, shared by every app on the cluster) and nothing else until an
@@ -74,6 +80,20 @@ role when results differ by them), built from validated values only. Never cache
 `invalidate({ key })` or `invalidate({ prefix })` after a write that changes cached data. /healthz never reads
 through the cache.
 
+A Refresh button passes `force: true` (from a validated `?refresh=` value, lib/query-stats.mjs refreshRequest):
+the cache then queries again, but at most once per key every `minForceIntervalMs` (5 s) per pod and never beside a
+query already running, so a visitor can't hammer the cluster. Read pages time their queries with
+lib/hardcharger.mjs `timedQueryRows` (or `withConnection`'s `{ connectMs, pooled }`) and show the figures as app/page.tsx
+does; a result from the cache shows its original times and age, never "queried now".
+
+## A stopped cluster
+
+The app's connections use `resumeTimeout: READ_RESUME_TIMEOUT_S` (0): a stopped cluster with auto-resume fails
+the read at once with `server_resuming` (its sign-in has started the cluster) instead of holding the page for
+minutes. Classify failures with lib/database-errors.mjs (`databaseFailure`): `waking` shows
+app/components/database-problem.tsx's WakingBanner, which retries with backoff; only `not-readable` (a permission
+error, or an object the app can't see) gets the "check the app's roles" hint.
+
 ## Versioning and releases (required)
 
 - Semantic versioning: package.json "version" is the single source; keep package-lock.json in step. Major for a
@@ -81,10 +101,13 @@ through the cache.
 - Keep CHANGELOG.md in Keep a Changelog format: every change adds an entry under "## [Unreleased]" (Added /
   Changed / Fixed / Removed) in the same commit or pull request. Write entries for the app's users.
 - Work on branches off dev and open pull requests into dev; a push to dev deploys the dev environment.
-- A merge to main is a release. Prepare it on dev with `npm run release:prepare -- <major|minor|patch>`, commit,
-  then open the pull request from dev to main. Don't edit versions by hand or push tags: the Deploy workflow tags
-  vX.Y.Z and publishes the GitHub Release after production rolls out. Never move or delete a release tag; bump
-  the version instead. Development deployment does not imply permission to merge to main.
+- A merge to main is a release and needs no version bump: when main's version is already released, the Deploy
+  workflow commits the next patch version with its dated CHANGELOG section ([Unreleased]'s entries) to main
+  ("Release vX.Y.Z [skip ci]"), deploys it, and tags vX.Y.Z after production rolls out. For a minor or major
+  release, run `npm run release:prepare -- <minor|major>` on dev, commit, and merge; that version is used as it
+  is. Don't edit versions by hand or push tags. Never move or delete a release tag. After a release, dev has the
+  release commit (or merge main into dev when it had diverged; keep newer entries under [Unreleased]).
+  Development deployment does not imply permission to merge to main.
 
 ## About dialog (required)
 
