@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read from the files GizmoData Cloud mounts, on every request, so a replaced secret is used at once. Users are
   keyed by email; every Auth.js cookie is a `__Host-` cookie over https.
 - A Hardcharger connection as the app environment's own service user, with settings and password read from the
-  mounted files for every new connection.
+  mounted files for every new connection. Over TLS the server's certificate is always verified, against
+  `tls_server_name` from `database.json` when the cluster is reached by an address its certificate doesn't name.
 - Home page: the top 10 customers by revenue and revenue by nation from the shared `tpch_gizmodata` sample, with
   their SQL, cached in the pod.
 - Notes page: creates a table in the app's own schema and adds and lists notes.

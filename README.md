@@ -50,7 +50,7 @@ The app reads them again for every new database connection and every sign-in req
 
 | File | What it holds |
 | --- | --- |
-| `database.json` | `{"hostname", "port", "use_tls", "catalog", "schema", "username", "sample_schema"}`: the Hardcharger cluster, the app environment's own schema and its service user |
+| `database.json` | `{"hostname", "port", "use_tls", "tls_server_name", "catalog", "schema", "username", "sample_schema"}`: the Hardcharger cluster (usually its address inside the Kubernetes cluster, port 31337), the app environment's own schema and its service user. With `use_tls`, the server's certificate is always verified: against `tls_server_name` when present (the certificate's name differs from the in-cluster address), else against `hostname` |
 | `database-password` | that user's password |
 | `oidc.json` | `{"issuer", "client_id", "client_secret", "redirect_uri"}`: the app environment's sign-in client |
 | `auth-secret` | Auth.js's secret (it encrypts the session cookie) |

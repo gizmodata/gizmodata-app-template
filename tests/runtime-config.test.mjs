@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ConfigError, DEFAULT_CONFIG_DIR, configDir, hardchargerUrl, quoteIdentifier, readAuthSecret, readDatabaseConfig, readOidcConfig,
+  ConfigError, DEFAULT_CONFIG_DIR, configDir, connectOptions, hardchargerUrl, quoteIdentifier, readAuthSecret, readDatabaseConfig, readOidcConfig,
 } from '../lib/runtime-config.mjs';
 
 const database = {
@@ -52,6 +52,7 @@ test('database.json and database-password are read in full', t => {
     hostname: database.hostname,
     port: 443,
     useTls: true,
+    tlsServerName: null,
     catalog: 'lake',
     schema: 'fi_chargeback_dev',
     username: 'fi-chargeback-dev@acme.gizmodata.app',
@@ -162,4 +163,38 @@ test('identifiers are quoted, quotes doubled', () => {
   assert.equal(quoteIdentifier('we"ird'), '"we""ird"');
   assert.throws(() => quoteIdentifier(''), ConfigError);
   assert.throws(() => quoteIdentifier('a\0b'), ConfigError);
+});
+
+test('tls_server_name: read when TLS is on, checked, ignored without TLS', t => {
+  const dir = mount({ 'database.json': { ...database, hostname: 'hc.cluster-ns.svc.cluster.local', port: 31337, tls_server_name: 'my-cluster.us-east-1.aws.sql.example.com' }, 'database-password': 'x' });
+  t.after(() => rmSync(dir, { recursive: true }));
+  const config = readDatabaseConfig({ dir });
+  assert.equal(config.hostname, 'hc.cluster-ns.svc.cluster.local');
+  assert.equal(config.port, 31337);
+  assert.equal(config.tlsServerName, 'my-cluster.us-east-1.aws.sql.example.com');
+  replace(dir, 'database.json', { ...database, use_tls: false, tls_server_name: 'my-cluster.example.com' });
+  assert.equal(readDatabaseConfig({ dir }).tlsServerName, null);
+  for (const bad of ['', 'has space', 'a/b', 42, '10.0.0.1']) {
+    replace(dir, 'database.json', { ...database, tls_server_name: bad });
+    assert.throws(() => readDatabaseConfig({ dir }), /"tls_server_name" must be a host name/, String(bad));
+  }
+});
+
+test('connect options: verify against tls_server_name, never skip verification', () => {
+  const base = { hostname: 'hc.ns.svc.cluster.local', port: 31337, catalog: 'lake', schema: 'app_dev', username: 'u', password: 'p', sampleSchema: 'tpch_gizmodata' };
+  assert.deepEqual(connectOptions({ ...base, useTls: true, tlsServerName: 'my-cluster.example.com' }), {
+    url: 'hardcharger://hc.ns.svc.cluster.local:31337',
+    username: 'u',
+    password: 'p',
+    catalog: 'lake',
+    schema: 'app_dev',
+    tls: { servername: 'my-cluster.example.com' },
+  });
+  assert.equal('tls' in connectOptions({ ...base, useTls: true, tlsServerName: null }), false);
+  const plain = connectOptions({ ...base, useTls: false, tlsServerName: 'ignored.example.com' });
+  assert.equal(plain.url, 'hardcharger://hc.ns.svc.cluster.local:31337?tls=false');
+  assert.equal('tls' in plain, false);
+  for (const options of [connectOptions({ ...base, useTls: true, tlsServerName: 'x.example.com' }), plain]) {
+    assert.equal(JSON.stringify(options).includes('skipVerify'), false);
+  }
 });
