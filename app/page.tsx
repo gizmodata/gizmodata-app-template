@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { APP_TITLE } from "@/lib/app-info.mjs";
 import { cached } from "@/lib/cache.mjs";
 import { timedQueryRows } from "@/lib/hardcharger.mjs";
@@ -38,7 +39,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ r
   const refresh = refreshRequest((await searchParams).refresh, queries.map(query => query.id));
   const requestedAt = Date.now();
   const started = performance.now();
-  const results: Result[] = await Promise.all(queries.map(async ({ id, sql }): Promise<Result> => {
+  // Start every query now, but don't wait for them: the page's frame goes to the browser at once and each card
+  // streams in when its query answers (React Suspense). A stopped cluster never holds the first paint.
+  const pending: Promise<Result>[] = queries.map(async ({ id, sql }): Promise<Result> => {
     try {
       // The key holds everything that changes the answer: the query and where it reads from.
       const loaded = await cached<Loaded>({
@@ -60,9 +63,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ r
       console.error(`[home] ${id} failed: ${failure.message}`);
       return { ok: false, failure };
     }
-  }));
-  const elapsedMs = performance.now() - started;
-  const waking = results.some(result => !result.ok && result.failure.kind === "waking");
+  });
+  const all = Promise.all(pending).then(results => ({ results, elapsedMs: performance.now() - started }));
 
   return (
     <>
@@ -76,14 +78,17 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ r
         </p>
         <div className="page-stats">
           <p id="page-stats" className="muted small" aria-live="polite">
-            {describePage(results.map(result => ({ failed: !result.ok, fromCache: result.ok && result.fromCache })), elapsedMs)}
+            <Suspense fallback={<>Running {queries.length} queries…</>}>
+              <PageStats all={all} />
+            </Suspense>
           </p>
           <RefreshButton path="/" value="all" label="Refresh all" describedBy="page-stats" />
         </div>
       </section>
-      {waking ? <WakingBanner path="/" /> : null}
+      <Suspense fallback={null}>
+        <WakingIfAny all={all} path="/" />
+      </Suspense>
       {queries.map((query, index) => {
-        const result = results[index];
         const statsId = `stats-${query.id}`;
         return (
           <section key={query.id} className="card" aria-labelledby={`title-${query.id}`}>
@@ -92,19 +97,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ r
               <RefreshButton path="/" value={query.id} label="Refresh" describedBy={statsId} />
             </div>
             <p className="muted">{query.description}</p>
-            {result.ok ? (
-              <>
-                <ResultTable rows={result.rows} />
-                <p id={statsId} className="muted small stats" aria-live="polite">
-                  {describeResult({ timing: result.timing, fromCache: result.fromCache, now: requestedAt, refreshThrottled: result.refreshThrottled })}
-                </p>
-              </>
-            ) : (
-              <DatabaseProblem id={statsId} failure={result.failure} what="The query">
-                Check that the app&rsquo;s roles can read <code>{database.catalog}.{database.sampleSchema}</code>{" "}
-                (README &ldquo;Data&rdquo;), then press Refresh.
-              </DatabaseProblem>
-            )}
+            <Suspense fallback={<CardLoading id={statsId} />}>
+              <CardResult id={statsId} result={pending[index]} requestedAt={requestedAt} database={database} />
+            </Suspense>
             <details>
               <summary>SQL</summary>
               <pre><code>{query.sql}</code></pre>
@@ -112,6 +107,53 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ r
           </section>
         );
       })}
+    </>
+  );
+}
+
+type Database = ReturnType<typeof readDatabaseConfig>;
+
+async function PageStats({ all }: { all: Promise<{ results: Result[]; elapsedMs: number }> }) {
+  const { results, elapsedMs } = await all;
+  return <>{describePage(results.map(result => ({ failed: !result.ok, fromCache: result.ok && result.fromCache })), elapsedMs)}</>;
+}
+
+async function WakingIfAny({ all, path }: { all: Promise<{ results: Result[] }>; path: string }) {
+  const { results } = await all;
+  return results.some(result => !result.ok && result.failure.kind === "waking") ? <WakingBanner path={path} /> : null;
+}
+
+// Shown while a card's query runs. Without JavaScript the streamed result can't replace it, so say so.
+function CardLoading({ id }: { id: string }) {
+  return (
+    <div className="card-loading" role="status">
+      <p id={id} className="muted">Loading…</p>
+      <noscript><p className="muted small">Results stream in with JavaScript. Turn it on to see them.</p></noscript>
+    </div>
+  );
+}
+
+async function CardResult({ id, result: pending, requestedAt, database }: {
+  id: string;
+  result: Promise<Result>;
+  requestedAt: number;
+  database: Database;
+}) {
+  const result = await pending;
+  if (!result.ok) {
+    return (
+      <DatabaseProblem id={id} failure={result.failure} what="The query">
+        Check that the app&rsquo;s roles can read <code>{database.catalog}.{database.sampleSchema}</code>{" "}
+        (README &ldquo;Data&rdquo;), then press Refresh.
+      </DatabaseProblem>
+    );
+  }
+  return (
+    <>
+      <ResultTable rows={result.rows} />
+      <p id={id} className="muted small stats" aria-live="polite">
+        {describeResult({ timing: result.timing, fromCache: result.fromCache, now: requestedAt, refreshThrottled: result.refreshThrottled })}
+      </p>
     </>
   );
 }
