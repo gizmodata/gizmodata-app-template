@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { withConnection, rowsOf } from "@/lib/hardcharger.mjs";
 import { NOTE_MAX_LENGTH, notesSql, parseNote, utcTimestamp } from "@/lib/notes-sql.mjs";
+import { readDatabaseConfig } from "@/lib/runtime-config.mjs";
 import { describePage, formatConnect, formatDuration } from "@/lib/query-stats.mjs";
 import { currentSession, databaseFailure, describeDatabaseError } from "@/lib/session";
 import ConfigProblem from "../components/config-problem";
@@ -51,31 +53,30 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
   const { error, refresh } = await searchParams;
   const message = typeof error === "string" ? MESSAGES[error] : undefined;
 
-  // Not cached, so every visit (and Refresh) reads the table. The times are measured here, around the driver's calls.
-  let notes: Note[] = [];
-  let table = "";
-  let timing: Timing | null = null;
-  let loadError: ReturnType<typeof databaseFailure> | null = null;
+  // Not cached, so every visit (and Refresh) reads the table. The read starts now, but the page doesn't wait for it:
+  // the form and frame go to the browser at once and the list streams in (React Suspense). The times are measured
+  // here, around the driver's calls.
+  const database = readDatabaseConfigSafe();
+  const table = database ? `${database.catalog}.${database.schema}.notes` : "";
   const started = performance.now();
-  try {
-    ({ notes, table, timing } = await withConnection<{ notes: Note[]; table: string; timing: Timing }>(async (conn, database, { connectMs, pooled }) => {
-      const sql = notesSql(database);
-      const createStarted = performance.now();
-      await conn.execute(sql.create);
-      const queryStarted = performance.now();
-      const rows = rowsOf(await conn.query(sql.list)) as Note[];
-      const done = performance.now();
-      return {
-        notes: rows,
-        table: `${database.catalog}.${database.schema}.notes`,
-        timing: { connectMs, pooled, createMs: queryStarted - createStarted, queryMs: done - queryStarted, totalMs: connectMs + (done - createStarted) },
-      };
-    }, { idempotent: true }));
-  } catch (cause) {
-    loadError = databaseFailure(cause);
-    console.error(`[notes] load failed: ${loadError.message}`);
-  }
-  const elapsedMs = performance.now() - started;
+  const load: Promise<Loaded> = withConnection<{ notes: Note[]; timing: Timing }>(async (conn, database, { connectMs, pooled }) => {
+    const sql = notesSql(database);
+    const createStarted = performance.now();
+    await conn.execute(sql.create);
+    const queryStarted = performance.now();
+    const rows = rowsOf(await conn.query(sql.list)) as Note[];
+    const done = performance.now();
+    return {
+      notes: rows,
+      timing: { connectMs, pooled, createMs: queryStarted - createStarted, queryMs: done - queryStarted, totalMs: connectMs + (done - createStarted) },
+    };
+  }, { idempotent: true })
+    .then(({ notes, timing }): Loaded => ({ ok: true, notes, timing, elapsedMs: performance.now() - started }))
+    .catch((cause): Loaded => {
+      const failure = databaseFailure(cause);
+      console.error(`[notes] load failed: ${failure.message}`);
+      return { ok: false, failure, elapsedMs: performance.now() - started };
+    });
 
   return (
     <>
@@ -88,12 +89,16 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
         </p>
         <div className="page-stats">
           <p id="page-stats" className="muted small" aria-live="polite">
-            {describePage([{ failed: loadError !== null, fromCache: false }], elapsedMs)}
+            <Suspense fallback={<>Running 1 query…</>}>
+              <NotesPageStats load={load} />
+            </Suspense>
           </p>
           <RefreshButton path="/notes" value="all" label="Refresh" describedBy="page-stats" />
         </div>
       </section>
-      {loadError?.kind === "waking" ? <WakingBanner path="/notes" /> : null}
+      <Suspense fallback={null}>
+        <NotesWaking load={load} />
+      </Suspense>
       <section className="card">
         <form action={addNote} className="note-form">
           <label htmlFor="body">New note</label>
@@ -106,30 +111,72 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
       </section>
       <section className="card">
         <h2>Latest notes</h2>
-        {loadError ? (
-          <DatabaseProblem id="notes-stats" failure={loadError} what="The notes">
-            The app&rsquo;s own schema should always be readable: ask an administrator to check the app&rsquo;s roles.
-          </DatabaseProblem>
-        ) : notes.length === 0 ? (
-          <p className="muted">No notes yet.</p>
-        ) : (
-          <ul className="notes">
-            {notes.map(note => (
-              <li key={note.id}>
-                <p>{note.body}</p>
-                <p className="muted small">{note.author_name ?? note.author_email} · {note.created_utc} UTC</p>
-              </li>
-            ))}
-          </ul>
-        )}
-        {timing ? (
-          <p id="notes-stats" className="muted small stats" aria-live="polite">
-            {notes.length} {notes.length === 1 ? "note" : "notes"} in {formatDuration(timing.totalMs)} (connect{" "}
-            {formatConnect(timing)}, create table if missing {formatDuration(timing.createMs)}, query{" "}
-            {formatDuration(timing.queryMs)}). Queried now; notes are never cached.
-          </p>
-        ) : null}
+        <Suspense
+          fallback={
+            <div className="card-loading" role="status">
+              <p id="notes-stats" className="muted">Loading…</p>
+              <noscript><p className="muted small">The list streams in with JavaScript. Turn it on to see it.</p></noscript>
+            </div>
+          }
+        >
+          <NotesList load={load} />
+        </Suspense>
       </section>
+    </>
+  );
+}
+
+type Loaded =
+  | { ok: true; notes: Note[]; timing: Timing; elapsedMs: number }
+  | { ok: false; failure: ReturnType<typeof databaseFailure>; elapsedMs: number };
+
+function readDatabaseConfigSafe() {
+  try {
+    return readDatabaseConfig();
+  } catch {
+    return null; // withConnection reports it as the list's error
+  }
+}
+
+async function NotesPageStats({ load }: { load: Promise<Loaded> }) {
+  const loaded = await load;
+  return <>{describePage([{ failed: !loaded.ok, fromCache: false }], loaded.elapsedMs)}</>;
+}
+
+async function NotesWaking({ load }: { load: Promise<Loaded> }) {
+  const loaded = await load;
+  return !loaded.ok && loaded.failure.kind === "waking" ? <WakingBanner path="/notes" /> : null;
+}
+
+async function NotesList({ load }: { load: Promise<Loaded> }) {
+  const loaded = await load;
+  if (!loaded.ok) {
+    return (
+      <DatabaseProblem id="notes-stats" failure={loaded.failure} what="The notes">
+        The app&rsquo;s own schema should always be readable: ask an administrator to check the app&rsquo;s roles.
+      </DatabaseProblem>
+    );
+  }
+  const { notes, timing } = loaded;
+  return (
+    <>
+      {notes.length === 0 ? (
+        <p className="muted">No notes yet.</p>
+      ) : (
+        <ul className="notes">
+          {notes.map(note => (
+            <li key={note.id}>
+              <p>{note.body}</p>
+              <p className="muted small">{note.author_name ?? note.author_email} · {note.created_utc} UTC</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p id="notes-stats" className="muted small stats" aria-live="polite">
+        {notes.length} {notes.length === 1 ? "note" : "notes"} in {formatDuration(timing.totalMs)} (connect{" "}
+        {formatConnect(timing)}, create table if missing {formatDuration(timing.createMs)}, query{" "}
+        {formatDuration(timing.queryMs)}). Queried now; notes are never cached.
+      </p>
     </>
   );
 }

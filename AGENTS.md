@@ -88,6 +88,12 @@ does; a result from the cache shows its original times and age, never "queried n
 
 ## A stopped cluster
 
+Never make a page wait for the database before its first byte: start the queries, render the frame, and put each
+result in its own `<Suspense>` with an async server component that awaits it (app/page.tsx, app/notes/page.tsx).
+A stopped cluster is detected when its connection opens (lib/connection-open.mjs): its stand-in's discovery says
+"stopped", so the read fails at once as `server_resuming` while one background sign-in per pod starts the cluster;
+a connect that takes over 3 s fails as `connect_timeout`. Both are "waking".
+
 The app's connections use `resumeTimeout: READ_RESUME_TIMEOUT_S` (0): a stopped cluster with auto-resume fails
 the read at once with `server_resuming` (its sign-in has started the cluster) instead of holding the page for
 minutes. Classify failures with lib/database-errors.mjs (`databaseFailure`): `waking` shows

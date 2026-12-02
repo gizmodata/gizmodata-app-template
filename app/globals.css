@@ -145,3 +145,5 @@ summary { cursor: pointer; color: var(--muted); }
 .about-dialog dt { color: var(--muted); }
 .about-dialog dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .dialog-actions { display: flex; justify-content: flex-end; }
+.card-loading { min-height: 3rem; }
+.card-loading p { margin: 0.5rem 0; }

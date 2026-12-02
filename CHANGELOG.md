@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pages no longer wait for the database before showing anything. The home and Notes pages send their frame at once
+  and each result streams in when its query answers (it showed "Loading…" meanwhile), so a stopped cluster no
+  longer leaves a blank tab.
+- A stopped cluster is recognised at once: the page shows "The database is waking up (or stopped)" within a
+  moment instead of after about 25 seconds, while the app starts the cluster in the background. A database that
+  doesn't answer a connection within 3 seconds is shown the same way.
+
+### Fixed
+
 - After a production release, the Deploy workflow now really fast-forwards `dev` to the release commit. Its
   checkout is shallow, so git refused the push before asking GitHub and the run warned that `dev` had diverged when
   it hadn't.

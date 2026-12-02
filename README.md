@@ -155,9 +155,13 @@ data-backed page should cache its read-only queries this way; see
   times and its age). A line at the top counts the page's queries and its time. **Refresh** (per query) and
   **Refresh all** run them again past the cache, at most once every 5 seconds per query in each pod; a refresh
   pressed sooner, or while the query is already running, gets that result.
+- **Fast first paint.** Pages never wait for the database before they show: the frame arrives at once and each
+  result streams in (showing "Loading…" until it does). Without JavaScript the results can't stream in; the pages
+  say so.
 - **A stopped cluster.** When the database doesn't answer because its Hardcharger cluster is stopped or starting
   (auto-resume starts it on the app's sign-in, which takes from tens of seconds to a couple of minutes), the pages
-  say "The database is waking up (or stopped)" and retry on their own (after 5, 10, 15, 20, then 30 seconds, eight
+  say "The database is waking up (or stopped)" at once, start the cluster in the background, and retry on their
+  own (after 5, 10, 15, 20, then 30 seconds, eight
   times), with a **Refresh now** button. The hint to check the app's roles is shown only for a permission error
   or a table the app can't see ([`lib/database-errors.mjs`](lib/database-errors.mjs)).
 - `/notes`: creates a `notes` table in the app's own schema if it isn't there, and adds and lists notes: proof
