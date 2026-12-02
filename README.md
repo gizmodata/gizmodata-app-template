@@ -161,8 +161,7 @@ data-backed page should cache its read-only queries this way; see
 - **A stopped cluster.** When the database doesn't answer because its Hardcharger cluster is stopped or starting
   (auto-resume starts it on the app's sign-in, which takes from tens of seconds to a couple of minutes), the pages
   say "The database is waking up (or stopped)" at once, start the cluster in the background, and retry on their
-  own (after 5, 10, 15, 20, then 30 seconds, eight
-  times), with a **Refresh now** button. The hint to check the app's roles is shown only for a permission error
+  own (after 5, 10, 15, 20, then 30 seconds, eight times), with a **Refresh now** button. The hint to check the app's roles is shown only for a permission error
   or a table the app can't see ([`lib/database-errors.mjs`](lib/database-errors.mjs)).
 - `/notes`: creates a `notes` table in the app's own schema if it isn't there, and adds and lists notes: proof
   that the app can write to its schema. Its read is never cached; it shows the same figures and a **Refresh**.
