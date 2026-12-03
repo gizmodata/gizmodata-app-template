@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@gizmodata/hardcharger": "^2.5.0",
+    "@prometheus-io/client": "^0.16.1",
     "apache-arrow": "^21.2.0",
     "next": "^16.4.6",
     "next-auth": "^5.0.0-beta.32",

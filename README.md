@@ -168,6 +168,41 @@ data-backed page should cache its read-only queries this way; see
 - **About** (in the header, signed in only): version, environment, commit, repository link.
 - `/healthz`: 200 for the platform's probes; never touches the database.
 
+## Metrics
+
+Each copy of the app serves Prometheus metrics on a second port, **9464** (`GET /metrics`; anything else is a 404),
+started once per server process from [`instrumentation.ts`](instrumentation.ts) ([`lib/metrics.mjs`](lib/metrics.mjs)).
+GizmoData Cloud's Prometheus scrapes it straight from the pod every 30 seconds and shows it on the app's
+**Monitoring** tab next to CPU, memory and traffic. The port is never routed to the internet, and a scrape never
+wakes an asleep app.
+
+| Metric | What it measures |
+| --- | --- |
+| `nodejs_eventloop_lag_p99_seconds`, `nodejs_heap_size_used_bytes`, `nodejs_heap_size_total_bytes`, `nodejs_gc_duration_seconds`, `process_cpu_seconds_total`, `process_resident_memory_bytes` (and the client's other default metrics) | The Node.js process: event-loop lag, heap, garbage collection, CPU, memory |
+| `app_db_query_duration_seconds{outcome="ok"\|"error"}` | Each Hardcharger unit of work (`withConnection`, `queryRows`, `timedQueryRows`): getting a connection plus the statements |
+| `app_db_pool_wait_seconds` | Getting a connection: 0 when the pod's pool had one open, otherwise the time to open one (failed opens included) |
+| `app_server_errors_total{route, route_type}` | Errors thrown while serving a request ([`onRequestError`](instrumentation.ts)), by route pattern (`/notes`, never a URL) and kind (`render`, `route`, `action`, `proxy`). Next.js still logs each error as before. |
+| `app_web_vital_seconds{name}`, `app_web_vital_cls` | Core Web Vitals (TTFB, FCP, LCP, INP; CLS) from signed-in visitors' browsers ([`app/components/web-vitals.tsx`](app/components/web-vitals.tsx) → `POST /api/vitals`). Only the name and value are sent: no page or URL. |
+
+`/api/vitals` accepts only those five names from a signed-in visitor, refuses bodies over 256 bytes, and clamps
+values (times to 0–60 s, CLS to 0–10). Set `METRICS_PORT` to use another port, or `METRICS_PORT=0` to turn the
+listener off (GizmoData Cloud looks on 9464).
+
+**Adding your own.** Register it on the app's registry with a name starting `app_`; GizmoData Cloud keeps only
+`app_`, `nodejs_` and `process_` names and drops the rest. Keep labels few and bounded (a route pattern or a fixed
+set of values, never a user, id or URL):
+
+```js
+import { Counter } from '@prometheus-io/client';
+import { metricsRegistry } from '@/lib/metrics.mjs';
+
+const csvExports = new Counter({ name: 'app_exports_total', help: 'CSV exports.', registers: [metricsRegistry()] });
+csvExports.inc();
+```
+
+Create it once (at module level), not per request. The Prometheus client is `@prometheus-io/client`, the
+Prometheus project's renamed `prom-client`.
+
 ## Run it locally
 
 Use Node 26 (or 24). You need a Hardcharger cluster to connect to: one in GizmoData Cloud, or a local
