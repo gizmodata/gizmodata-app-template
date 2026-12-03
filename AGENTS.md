@@ -100,6 +100,16 @@ minutes. Classify failures with lib/database-errors.mjs (`databaseFailure`): `wa
 app/components/database-problem.tsx's WakingBanner, which retries with backoff; only `not-readable` (a permission
 error, or an object the app can't see) gets the "check the app's roles" hint.
 
+## Metrics
+
+The app serves Prometheus metrics on port 9464 (`GET /metrics`), started from instrumentation.ts
+(lib/metrics.mjs); GizmoData Cloud scrapes the pod directly and charts them on the app's Monitoring tab. Keep the
+listener, its port and the existing metric names, labels and buckets: GizmoData Cloud's charts read them. Keep the
+Hardcharger timing in lib/hardcharger.mjs, `onRequestError` in instrumentation.ts and the Web Vitals reporter
+(app/components/web-vitals.tsx → app/api/vitals/route.ts, signed-in only). Name new metrics `app_...` (only
+`app_`, `nodejs_` and `process_` names are kept), register them on `metricsRegistry()` once at module level, and
+never use a user, id, URL or other unbounded value as a label.
+
 ## Versioning and releases (required)
 
 - Semantic versioning: package.json "version" is the single source; keep package-lock.json in step. Major for a

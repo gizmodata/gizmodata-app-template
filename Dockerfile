@@ -32,5 +32,6 @@ RUN ln -s /tmp/next-cache /app/.next/cache
 ARG APP_COMMIT_SHA=unknown
 ENV APP_COMMIT_SHA=$APP_COMMIT_SHA
 USER 10001:10001
-EXPOSE 3000
+# 3000 serves the app; 9464 serves Prometheus metrics (GET /metrics) to GizmoData Cloud only, never routed.
+EXPOSE 3000 9464
 CMD ["node", "scripts/start.mjs"]
