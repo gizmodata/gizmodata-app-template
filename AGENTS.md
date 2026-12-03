@@ -16,7 +16,7 @@ access or deployment.
 - Keep no state in the pod. Sessions are in signed cookies, data in Hardcharger.
 - Configuration comes from files GizmoData Cloud mounts in /var/run/gizmodata-app/ (database.json,
   database-password, oidc.json, auth-secret) and from environment variables (APP_NAME, APP_ENVIRONMENT, APP_URL,
-  APP_COMMIT_SHA, APP_VERSION, APP_REPOSITORY_URL). Read the files through lib/runtime-config.mjs, again for
+  APP_COMMIT_SHA, APP_VERSION, APP_REPOSITORY_URL, APP_CLOUD_URL). Read the files through lib/runtime-config.mjs, again for
   every new connection or sign-in: they change in place when credentials are reset. Never cache their values for
   the life of the process, copy them into the build, log them, or put them in NEXT_PUBLIC_* variables.
 - Never add secrets, cloud credentials or registry credentials to the repository or its GitHub settings. The
@@ -129,8 +129,10 @@ Monitoring tab. Never use a user, id, URL or other unbounded value as a label.
 
 Every app keeps the About dialog (app/components/about-dialog.tsx, opened from the header) for the life of the
 app. It shows (1) the semantic version from package.json, (2) the environment (APP_ENVIRONMENT), (3) the commit
-(APP_COMMIT_SHA, linked to GitHub), (4) a link to the app's GitHub repository (APP_REPOSITORY_URL), and (5)
-"Created with GizmoData Cloud App Factory", and (6) renders only for a signed-in user. It may be restyled or
+(APP_COMMIT_SHA, linked to GitHub), (4) a link to the app's GitHub repository (APP_REPOSITORY_URL), (5)
+"Created with GizmoData Cloud App Factory", (6) an "Open in GizmoData Cloud" link to the app's page there
+(APP_CLOUD_URL, new tab; left out when unset), and (7) renders only for a signed-in user. Keep the README's
+"Open in GizmoData Cloud" line too. It may be restyled or
 moved into another header or menu, never removed or hollowed out; if a request would drop one of these, say so
 and ask first. Read the values through lib/app-info.mjs; don't put them on /healthz or public pages.
 

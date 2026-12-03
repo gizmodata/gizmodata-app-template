@@ -11,6 +11,7 @@ type Props = {
     commitUrl: string | null;
     releaseUrl: string | null;
     repositoryUrl: string | null;
+    cloudUrl: string | null;
   };
 };
 
@@ -51,6 +52,11 @@ export default function AboutDialog({ info }: Props) {
         {info.environment === "production" ? null : (
           <p className="muted small">Only production runs published releases. Identify this build by its commit.</p>
         )}
+        {info.cloudUrl ? (
+          <p>
+            <a href={info.cloudUrl} target="_blank" rel="noopener noreferrer">Open in GizmoData Cloud</a>
+          </p>
+        ) : null}
         <p className="muted small">Created with GizmoData Cloud App Factory.</p>
         <form method="dialog" className="dialog-actions">
           <button type="submit" className="button">Close</button>

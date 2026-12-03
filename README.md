@@ -1,5 +1,7 @@
 # GizmoData App Template
 
+<!-- gizmodata-cloud-link -->
+
 `gizmodata-app-template` is a web app created with **GizmoData Cloud App Factory**: Next.js 16 (App Router),
 React 19 and Auth.js, signing people in with their GizmoData Cloud account and reading and writing data on a
 Hardcharger cluster. GizmoData Cloud builds nothing for you here: you own this repository and may change
@@ -33,7 +35,8 @@ The URLs are on the app's page in GizmoData Cloud (**Apps**).
 - **The repository's first commit doesn't deploy.** When GizmoData Cloud creates the repository, `main` first
   holds the template exactly as it is; its Deploy run ends at once, green, with "Not deployed: this commit is the
   template before GizmoData Cloud named the app". GizmoData Cloud's next commit names the app (`package.json`,
-  `README.md`), and that run is the first deploy.
+  `README.md`, where it also puts an "Open in GizmoData Cloud" link to the app's page under the title), and that
+  run is the first deploy.
 - **No credentials live in this repository.** Every run authenticates with its own GitHub OIDC token, accepted
   only from this repository, for the GitHub environment (`dev` or `production`) matching the branch: by
   GizmoData Cloud in push mode (the registry credential it hands back is good for that one image repository for
@@ -77,7 +80,9 @@ The app reads them again for every new database connection and every sign-in req
 | `auth-secret` | Auth.js's secret (it encrypts the session cookie) |
 
 And these environment variables: `PORT`, `APP_NAME`, `APP_ENVIRONMENT` (`dev` or `production`), `APP_URL`
-(the public URL), `APP_COMMIT_SHA`, `APP_VERSION`, `APP_REPOSITORY_URL`, `NODE_ENV=production`.
+(the public URL), `APP_COMMIT_SHA`, `APP_VERSION`, `APP_REPOSITORY_URL`, `APP_CLOUD_URL` (the app's page in
+GizmoData Cloud, linked from the About dialog as "Open in GizmoData Cloud"; the link is left out when it is unset),
+`NODE_ENV=production`.
 
 ## Sign-in
 

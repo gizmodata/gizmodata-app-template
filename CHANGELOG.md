@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- "Open in GizmoData Cloud": the About dialog links to the app's page in GizmoData Cloud (environments, deploys,
+  monitoring) in a new tab, from `APP_CLOUD_URL`; the link is left out when it is unset or not an http(s) URL. The
+  README carries an invisible marker under its title that GizmoData Cloud's rename commit turns into the same link
+  (`scripts/apply-rename.mjs --cloud-url` does it locally).
+
 - Monitoring metrics: each copy of the app serves Prometheus metrics on port 9464 (`/metrics`, never routed to
   the internet) for GizmoData Cloud's Monitoring tab, which collects event-loop lag, heap in use, garbage
   collection time, database timings (each unit of work by outcome, and the time to get a connection), server

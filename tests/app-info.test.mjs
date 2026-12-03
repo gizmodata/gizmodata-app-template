@@ -16,7 +16,17 @@ test('production: version linked to its release, commit linked to GitHub, reposi
     commitUrl: `${repo}/commit/${sha}`,
     releaseUrl: `${repo}/releases/tag/v${version}`,
     repositoryUrl: repo,
+    cloudUrl: null,
   });
+});
+
+test('the app\'s page in GizmoData Cloud: any http(s) URL, nothing else', () => {
+  const page = 'https://cloud.example.com/apps/00000000-0000-0000-0000-000000000001';
+  assert.equal(appInfo({ APP_CLOUD_URL: page }).cloudUrl, page);
+  assert.equal(appInfo({ APP_CLOUD_URL: 'http://localhost:8080/apps/x' }).cloudUrl, 'http://localhost:8080/apps/x');
+  for (const bad of [undefined, '', 'javascript:alert(1)', 'data:text/html,x', '/apps/x', 'https://user:pw@cloud.example.com/apps/x']) {
+    assert.equal(appInfo({ APP_CLOUD_URL: bad }).cloudUrl, null, String(bad));
+  }
 });
 
 test('dev builds have no release link', () => {
@@ -32,4 +42,5 @@ test('unset or malformed values are left out, never shown raw', () => {
   assert.equal(info.commitUrl, null);
   assert.equal(info.repositoryUrl, null);
   assert.equal(info.releaseUrl, null);
+  assert.equal(info.cloudUrl, null);
 });
