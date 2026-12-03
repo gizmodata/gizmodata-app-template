@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TEMPLATE_NAME, TEMPLATE_TITLE, appNameProblem, appTitleProblem, filesNamingTemplate, renameManifest, renameText } from '../scripts/apply-rename.mjs';
+import { CLOUD_LINK_MARKER, TEMPLATE_NAME, TEMPLATE_TITLE, appNameProblem, appTitleProblem, cloudLinkLine, cloudUrlProblem, filesNamingTemplate, renameManifest, renameText } from '../scripts/apply-rename.mjs';
 
 const root = join(fileURLToPath(import.meta.url), '..', '..');
 const isTemplate = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name === TEMPLATE_NAME;
@@ -39,6 +39,23 @@ test('renaming the manifest files leaves no template name and keeps them valid',
     assert.equal(pkg.name, 'fi-chargeback');
     assert.equal(pkg.displayName, 'FI Chargeback (Beta) & More');
   }
+});
+
+test('the README links the app\'s page in GizmoData Cloud once renamed', { skip: !isTemplate && 'renamed app' }, () => {
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  assert.equal(readme.split(CLOUD_LINK_MARKER).length, 2, 'the README carries the marker exactly once');
+  const cloudUrl = 'https://cloud.example.com/apps/00000000-0000-0000-0000-000000000001';
+  const renamed = renameText(readme, { name: 'fi-chargeback', title: 'FI Chargeback', cloudUrl });
+  assert.equal(renamed.includes(CLOUD_LINK_MARKER), false);
+  assert.ok(renamed.startsWith(`# FI Chargeback\n\n${cloudLinkLine(cloudUrl)}\n`));
+  // Idempotent, and without a URL the (invisible) marker stays.
+  assert.equal(renameText(renamed, { name: 'fi-chargeback', title: 'FI Chargeback', cloudUrl }), renamed);
+  assert.ok(renameText(readme, { name: 'fi-chargeback', title: 'FI Chargeback' }).includes(CLOUD_LINK_MARKER));
+});
+
+test('the app page URL is a plain http(s) URL', () => {
+  assert.equal(cloudUrlProblem('https://cloud.example.com/apps/x'), null);
+  for (const bad of ['', 'javascript:alert(1)', 'https://x/a b', 'https://x/a)', '/apps/x']) assert.notEqual(cloudUrlProblem(bad), null, bad);
 });
 
 test('app names and display names follow the contract', () => {

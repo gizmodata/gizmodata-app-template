@@ -2,13 +2,16 @@
 // in each file .gizmodata/rename.json lists, replace the template's name with the app's name and its display
 // name with the app's display name. Nothing else is renamed; the running app reads its name from APP_NAME.
 //
-//   node scripts/apply-rename.mjs --name <app> --title "<Display Name>"   # rename this checkout
+//   node scripts/apply-rename.mjs --name <app> --title "<Display Name>" [--cloud-url <app page>]   # rename this checkout
 //   node scripts/apply-rename.mjs --check                                 # fail if a template name remains
 //   node scripts/apply-rename.mjs --state                                 # print "template" or "renamed"
 //
 // The Deploy workflow uses --state: a repository GitHub has just generated from the template has the template's
 // content on main until GizmoData Cloud's rename commit lands, and that first commit must not deploy or release.
 // The marker is package.json's "name", which the rename always changes (package.json is in rename.json).
+//
+// With the app's page in GizmoData Cloud (--cloud-url; GizmoData Cloud always passes it), the README's link marker,
+// an HTML comment under its title that GitHub doesn't show, becomes an "Open in GizmoData Cloud" line.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -17,6 +20,7 @@ import { parseArgs } from 'node:util';
 
 export const TEMPLATE_NAME = 'gizmodata-app' + '-template';
 export const TEMPLATE_TITLE = 'GizmoData App' + ' Template';
+export const CLOUD_LINK_MARKER = '<!-- gizmodata-cloud-link -->';
 const APP_NAME = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
 // The display name is written into JSON, Markdown and page source, so it is limited to characters that need no
 // escaping in any of them.
@@ -44,12 +48,24 @@ export function renameManifest(root) {
   return manifest.files;
 }
 
+/** The README line that links the app's page in GizmoData Cloud. */
+export function cloudLinkLine(cloudUrl) {
+  return `**[Open in GizmoData Cloud](${cloudUrl})**: this app's page (environments, deploys, monitoring).`;
+}
+
+/** @returns {string | null} why the URL can't be the app's page link, or null */
+export function cloudUrlProblem(cloudUrl) {
+  if (!/^https?:\/\/[^\s()<>]+$/.test(cloudUrl ?? '')) return 'the app\'s page is an http(s) URL without spaces or ( ) < >';
+  return null;
+}
+
 /**
  * @param {string} text
- * @param {{ name: string, title: string }} app
+ * @param {{ name: string, title: string, cloudUrl?: string }} app
  */
-export function renameText(text, { name, title }) {
-  return text.replaceAll(TEMPLATE_NAME, name).replaceAll(TEMPLATE_TITLE, title);
+export function renameText(text, { name, title, cloudUrl }) {
+  const renamed = text.replaceAll(TEMPLATE_NAME, name).replaceAll(TEMPLATE_TITLE, title);
+  return cloudUrl ? renamed.replaceAll(CLOUD_LINK_MARKER, cloudLinkLine(cloudUrl)) : renamed;
 }
 
 /** Tracked files (git ls-files) holding either template name. */
@@ -78,7 +94,7 @@ export function renameState(root) {
 }
 
 function main() {
-  const { values } = parseArgs({ options: { name: { type: 'string' }, title: { type: 'string' }, check: { type: 'boolean' }, state: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { name: { type: 'string' }, title: { type: 'string' }, 'cloud-url': { type: 'string' }, check: { type: 'boolean' }, state: { type: 'boolean' } } });
   const root = join(fileURLToPath(import.meta.url), '..', '..');
   if (values.state) {
     console.log(renameState(root));
@@ -93,14 +109,15 @@ function main() {
     console.log('No template names remain.');
     return;
   }
-  const problem = appNameProblem(values.name) ?? appTitleProblem(values.title);
+  const cloudUrl = values['cloud-url'];
+  const problem = appNameProblem(values.name) ?? appTitleProblem(values.title) ?? (cloudUrl === undefined ? null : cloudUrlProblem(cloudUrl));
   if (problem) {
-    console.error(`Usage: node scripts/apply-rename.mjs --name <app> --title "<Display Name>" (${problem})`);
+    console.error(`Usage: node scripts/apply-rename.mjs --name <app> --title "<Display Name>" [--cloud-url <app page>] (${problem})`);
     process.exit(1);
   }
   for (const file of renameManifest(root)) {
     const path = join(root, file);
-    writeFileSync(path, renameText(readFileSync(path, 'utf8'), { name: values.name, title: values.title }));
+    writeFileSync(path, renameText(readFileSync(path, 'utf8'), { name: values.name, title: values.title, cloudUrl }));
   }
   console.log(`Renamed to ${values.name} ("${values.title}").`);
 }
