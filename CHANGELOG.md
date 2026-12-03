@@ -10,11 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Monitoring metrics: each copy of the app serves Prometheus metrics on port 9464 (`/metrics`, never routed to
-  the internet) for GizmoData Cloud's Monitoring tab: Node.js process figures (event-loop lag, heap, garbage
-  collection, CPU, memory), database timings (each unit of work by outcome, and the time to get a connection),
-  server errors by route pattern, and Core Web Vitals (TTFB, FCP, LCP, INP, CLS) reported by signed-in visitors'
-  browsers. `METRICS_PORT` changes the port; `METRICS_PORT=0` turns it off. README "Metrics" says how to add your
-  own.
+  the internet) for GizmoData Cloud's Monitoring tab, which collects event-loop lag, heap in use, garbage
+  collection time, database timings (each unit of work by outcome, and the time to get a connection), server
+  errors by route pattern, and Core Web Vitals (TTFB, FCP, LCP, INP, CLS) reported by signed-in visitors'
+  browsers, and nothing else. `METRICS_PORT` changes the port; `METRICS_PORT=0` turns it off. README "Metrics"
+  lists exactly what is collected.
 
 ### Fixed
 
