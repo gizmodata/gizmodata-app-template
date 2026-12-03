@@ -106,9 +106,9 @@ The app serves Prometheus metrics on port 9464 (`GET /metrics`), started from in
 (lib/metrics.mjs); GizmoData Cloud scrapes the pod directly and charts them on the app's Monitoring tab. Keep the
 listener, its port and the existing metric names, labels and buckets: GizmoData Cloud's charts read them. Keep the
 Hardcharger timing in lib/hardcharger.mjs, `onRequestError` in instrumentation.ts and the Web Vitals reporter
-(app/components/web-vitals.tsx → app/api/vitals/route.ts, signed-in only). Name new metrics `app_...` (only
-`app_`, `nodejs_` and `process_` names are kept), register them on `metricsRegistry()` once at module level, and
-never use a user, id, URL or other unbounded value as a label.
+(app/components/web-vitals.tsx → app/api/vitals/route.ts, signed-in only). GizmoData Cloud collects only the series
+listed in README "Metrics" and drops the rest: metrics you add are for your own tools, never shown on the
+Monitoring tab. Never use a user, id, URL or other unbounded value as a label.
 
 ## Versioning and releases (required)
 
