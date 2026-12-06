@@ -22,6 +22,11 @@ access or deployment.
 - Never add secrets, cloud credentials or registry credentials to the repository or its GitHub settings. The
   Deploy workflow authenticates with the run's GitHub OIDC token only. Keep deploy.yml's
   `environment:` binding and `id-token: write`; GizmoData Cloud checks both.
+- The app's own run-time secrets (API keys, service-account files) are mapped on the app's page in GizmoData
+  Cloud, per environment, as environment variables or as files in APP_SECRETS_DIR (README "Secrets"). Read
+  them in server code only, files through `readSecretFile` (lib/runtime-config.mjs), and never at build time
+  or in NEXT_PUBLIC_* variables. The only exception to the rule above is a secret the build itself needs (a
+  private package registry token): the person who owns the repository adds it as a GitHub Actions secret.
 
 ## Sign-in
 

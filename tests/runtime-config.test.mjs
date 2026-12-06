@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ConfigError, DEFAULT_CONFIG_DIR, configDir, connectOptions, hardchargerUrl, quoteIdentifier, readAuthSecret, readDatabaseConfig, readOidcConfig,
+  readSecretFile,
 } from '../lib/runtime-config.mjs';
 
 const database = {
@@ -197,4 +198,36 @@ test('connect options: verify against tls_server_name, never skip verification',
   for (const options of [connectOptions({ ...base, useTls: true, tlsServerName: 'x.example.com' }), plain]) {
     assert.equal(JSON.stringify(options).includes('skipVerify'), false);
   }
+});
+
+test('a secret file is read from APP_SECRETS_DIR exactly as stored', t => {
+  const content = '{"type": "service_account", "private_key": "not-a-real-key"}\n';
+  const dir = mount({ 'service-account.json': content, 'smtp_password.txt': 'not-a-real-password' });
+  t.after(() => rmSync(dir, { recursive: true }));
+  const env = { APP_SECRETS_DIR: dir };
+  assert.equal(readSecretFile('service-account.json', { env }), content);
+  assert.equal(readSecretFile('smtp_password.txt', { env }), 'not-a-real-password');
+  replace(dir, 'smtp_password.txt', 'second');
+  assert.equal(readSecretFile('smtp_password.txt', { env }), 'second');
+});
+
+test('a secret file name with a directory, a leading dot or other characters is refused before any read', t => {
+  const dir = mount({ 'ok.txt': 'x' });
+  t.after(() => rmSync(dir, { recursive: true }));
+  const env = { APP_SECRETS_DIR: dir };
+  for (const bad of ['', '../ok.txt', 'a/b', 'a\\b', '/etc/passwd', '.hidden', '..', 'with space', 'a\0b', 'x'.repeat(129), 42, undefined]) {
+    assert.throws(() => readSecretFile(bad, { env }), error => error instanceof ConfigError && /bare file name/.test(error.message), String(bad));
+  }
+  // The longest name allowed (128 characters) passes the check and is simply not there.
+  assert.throws(() => readSecretFile('x'.repeat(128), { env }), /^ConfigError: Missing /);
+});
+
+test('without APP_SECRETS_DIR, or without the file, the error says where to map it', t => {
+  assert.throws(() => readSecretFile('service-account.json', { env: {} }),
+    error => error instanceof ConfigError && /APP_SECRETS_DIR is not set/.test(error.message) && /"service-account\.json"/.test(error.message));
+  assert.throws(() => readSecretFile('service-account.json', { env: { APP_SECRETS_DIR: '' } }), /APP_SECRETS_DIR is not set/);
+  const dir = mount({});
+  t.after(() => rmSync(dir, { recursive: true }));
+  assert.throws(() => readSecretFile('service-account.json', { env: { APP_SECRETS_DIR: dir } }),
+    error => error instanceof ConfigError && error.message.startsWith(`Missing ${join(dir, 'service-account.json')}.`) && /Secrets section/.test(error.message));
 });

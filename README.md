@@ -82,7 +82,61 @@ The app reads them again for every new database connection and every sign-in req
 And these environment variables: `PORT`, `APP_NAME`, `APP_ENVIRONMENT` (`dev` or `production`), `APP_URL`
 (the public URL), `APP_COMMIT_SHA`, `APP_VERSION`, `APP_REPOSITORY_URL`, `APP_CLOUD_URL` (the app's page in
 GizmoData Cloud, linked from the About dialog as "Open in GizmoData Cloud"; the link is left out when it is unset),
-`NODE_ENV=production`.
+`NODE_ENV=production`. Credentials of your own (an API key, a service-account file) come as
+[Secrets](#secrets).
+
+## Secrets
+
+Your app's own credentials (an API key, an SMTP password, a service-account file) are set in GizmoData Cloud, never
+in this repository: on the app's page, each environment has a **Secrets** section where you map a secret to the app
+as an **environment variable** or a **file**. dev and production are mapped separately, so dev can use a test key
+and production the live one under the same name.
+
+- **A variable** mapped as `STRIPE_API_KEY` is `process.env.STRIPE_API_KEY`:
+
+  ```ts
+  const stripeKey = process.env.STRIPE_API_KEY;
+  if (!stripeKey) throw new Error("STRIPE_API_KEY is not set");
+  ```
+
+- **A file** mapped as `service-account.json` is `/var/run/gizmodata-app-secrets/service-account.json`
+  (read-only). When an environment has at least one secret mapped, `APP_SECRETS_DIR` names that folder. Read files
+  with `readSecretFile` from [`lib/runtime-config.mjs`](lib/runtime-config.mjs), which takes a bare file name
+  (no `/`) and says what is missing when the folder or the file isn't there:
+
+  ```ts
+  import { readSecretFile } from "@/lib/runtime-config.mjs";
+
+  const serviceAccount = JSON.parse(readSecretFile("service-account.json"));
+  ```
+
+- **Server code only.** Read secrets in route handlers, server actions and server components, when a request
+  needs them, and never send one to the browser (in a page, a client component's props or a response). A
+  `NEXT_PUBLIC_` variable can't carry one anyway: Next.js writes those into the public JavaScript bundle during
+  `next build`, and the build has no secrets.
+- **Run time only.** Secrets reach the running pods, not the image build (`next build` in the Deploy workflow), so
+  code that runs during the build, such as a page Next.js prerenders, sees none. A secret the build itself needs (a
+  token for a private package registry) belongs in this repository's GitHub Actions secrets. The Deploy workflow
+  passes none today: add it to the steps that use it, and to `docker build` as a build secret, never a build
+  argument (build arguments stay in the image).
+- **A change restarts the environment.** Saving a mapping, or a new value for a mapped secret, restarts that
+  environment's pods; a stopped or asleep environment gets it when it next starts. Unlike the files in
+  `/var/run/gizmodata-app/`, secrets never change under a running pod.
+- Values are text, up to 32 KiB each, at most 24 per environment. Names GizmoData Cloud sets or reserves (the
+  variables in [What the app gets at run time](#what-the-app-gets-at-run-time), `APP_SECRETS_DIR`, names starting
+  with `GIZMODATA_`) are refused. Anyone who can push to this repository can read what the app gets, so give each
+  secret no wider a scope than the apps that use it.
+
+**Locally**, supply the same names. Put variables, and `APP_SECRETS_DIR`, in `.env.local` (ignored by git;
+`npm run dev` reads it), and the files in `.gizmodata-local/secrets/` (ignored by git with the rest of
+`.gizmodata-local/`). `.env.local`:
+
+```
+STRIPE_API_KEY=local-placeholder-not-a-key
+APP_SECRETS_DIR=.gizmodata-local/secrets
+```
+
+Then start the app as in [Run it locally](#run-it-locally).
 
 ## Sign-in
 

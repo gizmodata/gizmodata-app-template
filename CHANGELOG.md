@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Secrets: README "Secrets" explains the app's own run-time secrets, mapped per environment on the app's page in
+  GizmoData Cloud as environment variables or as files in `APP_SECRETS_DIR`, how to supply them locally
+  (`.env.local`, `.gizmodata-local/secrets/`), and why build-time secrets stay in GitHub. `readSecretFile(name)` in
+  `lib/runtime-config.mjs` reads a secret file, refusing anything but a bare file name and saying what is missing
+  when `APP_SECRETS_DIR` or the file isn't there.
+
 - "Open in GizmoData Cloud": the About dialog links to the app's page in GizmoData Cloud (environments, deploys,
   monitoring) in a new tab, from `APP_CLOUD_URL`; the link is left out when it is unset or not an http(s) URL. The
   README carries an invisible marker under its title that GizmoData Cloud's rename commit turns into the same link
