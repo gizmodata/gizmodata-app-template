@@ -120,8 +120,7 @@ and production the live one under the same name.
   passes none today: add it to the steps that use it, and to `docker build` as a build secret, never a build
   argument (build arguments stay in the image).
 - **A change restarts the environment.** Saving a mapping, or a new value for a mapped secret, restarts that
-  environment's pods; a stopped or asleep environment gets it when it next starts. Unlike the files in
-  `/var/run/gizmodata-app/`, secrets never change under a running pod.
+  environment's pods; a stopped or asleep environment gets it when it next starts.
 - Values are text, up to 32 KiB each, at most 24 per environment. Names GizmoData Cloud sets or reserves (the
   variables in [What the app gets at run time](#what-the-app-gets-at-run-time), `APP_SECRETS_DIR`, names starting
   with `GIZMODATA_`) are refused. Anyone who can push to this repository can read what the app gets, so give each
