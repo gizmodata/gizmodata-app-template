@@ -136,7 +136,8 @@ Every app keeps the About dialog (app/components/about-dialog.tsx, opened from t
 app. It shows (1) the semantic version from package.json, (2) the environment (APP_ENVIRONMENT), (3) the commit
 (APP_COMMIT_SHA, linked to GitHub), (4) a link to the app's GitHub repository (APP_REPOSITORY_URL), (5)
 "Created with GizmoData Cloud App Factory", (6) an "Open in GizmoData Cloud" link to the app's page there
-(APP_CLOUD_URL, new tab; left out when unset), and (7) renders only for a signed-in user. Keep the README's
+(APP_CLOUD_URL; left out when unset), and (7) renders only for a signed-in user. Every link in it opens in a
+new tab, so the reader never loses the app. Keep the README's
 "Open in GizmoData Cloud" line too. It may be restyled or
 moved into another header or menu, never removed or hollowed out; if a request would drop one of these, say so
 and ask first. Read the values through lib/app-info.mjs; don't put them on /healthz or public pages.
