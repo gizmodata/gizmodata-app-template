@@ -15,6 +15,7 @@ type Props = {
   };
 };
 
+// Every link here leaves the app, so each opens in a new tab.
 export default function AboutDialog({ info }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
 
@@ -33,19 +34,19 @@ export default function AboutDialog({ info }: Props) {
         <h2 id="about-title">About {info.title}</h2>
         <dl>
           <dt>Version</dt>
-          <dd>{info.releaseUrl ? <a href={info.releaseUrl}>{info.version}</a> : info.version}</dd>
+          <dd>{info.releaseUrl ? <a href={info.releaseUrl} target="_blank" rel="noopener noreferrer">{info.version}</a> : info.version}</dd>
           <dt>Environment</dt>
           <dd>{info.environment}</dd>
           <dt>Commit</dt>
           <dd>
             {info.commit
-              ? info.commitUrl ? <a href={info.commitUrl}><code>{info.commit}</code></a> : <code>{info.commit}</code>
+              ? info.commitUrl ? <a href={info.commitUrl} target="_blank" rel="noopener noreferrer"><code>{info.commit}</code></a> : <code>{info.commit}</code>
               : "not recorded"}
           </dd>
           <dt>Source</dt>
           <dd>
             {info.repositoryUrl
-              ? <a href={info.repositoryUrl}>{info.repositoryUrl.replace("https://github.com/", "")}</a>
+              ? <a href={info.repositoryUrl} target="_blank" rel="noopener noreferrer">{info.repositoryUrl.replace("https://github.com/", "")}</a>
               : "not recorded"}
           </dd>
         </dl>

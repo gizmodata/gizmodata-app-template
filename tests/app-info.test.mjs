@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -43,4 +44,11 @@ test('unset or malformed values are left out, never shown raw', () => {
   assert.equal(info.repositoryUrl, null);
   assert.equal(info.releaseUrl, null);
   assert.equal(info.cloudUrl, null);
+});
+
+test('every link in the About dialog opens in a new tab', async () => {
+  const source = await readFile(new URL('../app/components/about-dialog.tsx', import.meta.url), 'utf8');
+  const links = source.match(/<a\s[^>]*>/g) ?? [];
+  assert.equal(links.length, 4);
+  for (const link of links) assert.match(link, /target="_blank" rel="noopener noreferrer"/, link);
 });

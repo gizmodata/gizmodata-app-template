@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- About dialog: the version, commit and source links open in a new tab instead of leaving the app, as "Open in
+  GizmoData Cloud" already did.
 - Pages no longer wait for the database before showing anything. The home and Notes pages send their frame at once
   and each result streams in when its query answers (it showed "Loading…" meanwhile), so a stopped cluster no
   longer leaves a blank tab.
